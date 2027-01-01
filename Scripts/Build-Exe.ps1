@@ -67,7 +67,7 @@ using System.Reflection;
 }
 
 if (-not $ServiceOnly) {
-    Invoke-CscBuild $launcherCs $OutFile 'winexe' 'Backup Manager' 'Backup Manager for Docker Desktop and VMware Workstation' @('System.Windows.Forms.dll')
+    Invoke-CscBuild $launcherCs $OutFile 'winexe' 'Backup Manager' 'Backup Manager for Docker Desktop and VMware Workstation' @('System.Windows.Forms.dll', 'System.Drawing.dll')
 }
 if (-not $GuiOnly) {
     Invoke-CscBuild $serviceCs $ServiceOutFile 'exe' 'Backup Manager Service' 'Windows Service for Backup Manager (Docker, VMware & UPS)' @('System.ServiceProcess.dll', 'System.Web.Extensions.dll')

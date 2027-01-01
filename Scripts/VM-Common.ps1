@@ -354,10 +354,13 @@ function Get-DockerVolumesNow {
     & $script:DockerExe info --format '{{.ServerVersion}}' 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { return $null }
     $used = @{}
-    foreach ($c in (& $script:DockerExe ps -aq)) {
-        foreach ($m in (& $script:DockerExe inspect -f '{{range .Mounts}}{{.Type}}={{.Name}} {{end}}' $c) -split ' ') { if ($m -like 'volume=?*') { $used[$m.Substring(7)] = 1 } }
+    $cids = @(& $script:DockerExe ps -aq 2>$null | Where-Object { $_ })
+    if ($cids.Count -gt 0) {
+        foreach ($line in @(& $script:DockerExe inspect -f '{{range .Mounts}}{{.Type}}={{.Name}} {{end}}' @cids 2>$null)) {
+            foreach ($m in ($line -split ' ')) { if ($m -like 'volume=?*') { $used[$m.Substring(7)] = 1 } }
+        }
     }
-    @(& $script:DockerExe volume ls -q | Where-Object { $_ -notmatch '^[0-9a-f]{64}$' -or $used.ContainsKey($_) })
+    @(& $script:DockerExe volume ls -q 2>$null | Where-Object { $_ -and ($_ -notmatch '^[0-9a-f]{64}$' -or $used.ContainsKey($_)) })
 }
 
 # Список томов в backup-vms.json (docker.volumes): новые — включены, исчезнувшие — убираются

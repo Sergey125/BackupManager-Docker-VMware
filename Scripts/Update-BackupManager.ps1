@@ -108,7 +108,7 @@ function Test-UpdatableScriptFile([string]$fileName) {
     if (-not $n) { return $false }
     if (Test-ProtectedUpdateFile $n) { return $false }
     if ($n -eq 'version.json') { return $true }
-    if ($n -match '(?i)\.(ps1|vbs|cmd|ico)$') { return $true }
+    if ($n -match '(?i)\.(ps1|vbs|cmd|ico|png)$') { return $true }
     if ($n -match '(?i)\.example\.json$') { return $true }
     return $false
 }

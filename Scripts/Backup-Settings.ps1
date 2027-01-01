@@ -2,8 +2,9 @@
 # Современный Windows 11 Fluent-интерфейс (DPI-aware, боковая навигация, карточки).
 # Параметры:
 #   -WatchdogTab   сразу открыть раздел «Сторож ВМ»
+#   -SplashEvent   имя системного события (EventWaitHandle) для закрытия заставки BackupManager.exe
 
-param([switch]$WatchdogTab)
+param([switch]$WatchdogTab, [string]$SplashEvent = '')
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
@@ -32,6 +33,90 @@ namespace BMWinDpi {
 [Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false)
 
 $Dir = $PSScriptRoot
+
+# Мгновенная заставка при прямом запуске .ps1 (если не запущено через BackupManager.exe с собственной C#-заставкой)
+$script:psSplash = $null
+$script:psSplashLbl = $null
+$script:splashClosed = $false
+function Close-SplashWindow {
+    if ($script:splashClosed) { return }
+    $script:splashClosed = $true
+    if ($SplashEvent) {
+        try {
+            $ev = [Threading.EventWaitHandle]::OpenExisting($SplashEvent)
+            try { [void]$ev.Set() } finally { $ev.Dispose() }
+        } catch {}
+    }
+    if ($script:psSplash) {
+        try { $script:psSplash.Close(); $script:psSplash.Dispose() } catch {}
+        $script:psSplash = $null
+    }
+}
+function Get-LogoBitmapFromDisk([string]$dirPath) {
+    $parentDir = Split-Path -Path $dirPath -Parent
+    foreach ($p in @((Join-Path $dirPath 'BackupManager.png'), (Join-Path (Join-Path $parentDir 'assets') 'icon.png'))) {
+        if ($p -and (Test-Path -LiteralPath $p)) {
+            try {
+                $bytes = [IO.File]::ReadAllBytes($p)
+                $ms = New-Object IO.MemoryStream(,$bytes)
+                $img = [Drawing.Image]::FromStream($ms)
+                $bmp = New-Object Drawing.Bitmap($img)
+                $img.Dispose(); $ms.Dispose()
+                return $bmp
+            } catch {}
+        }
+    }
+    $icoP = Join-Path $dirPath 'BackupManager.ico'
+    if (Test-Path -LiteralPath $icoP) {
+        try {
+            $bytes = [IO.File]::ReadAllBytes($icoP)
+            $ms = New-Object IO.MemoryStream(,$bytes)
+            $ic = New-Object Drawing.Icon($ms, 48, 48)
+            $bmp = $ic.ToBitmap()
+            $ic.Dispose(); $ms.Dispose()
+            return $bmp
+        } catch {}
+    }
+    return $null
+}
+
+function Get-AppIconFromDisk([string]$dirPath) {
+    $icoP = Join-Path $dirPath 'BackupManager.ico'
+    if (Test-Path -LiteralPath $icoP) {
+        try {
+            $bytes = [IO.File]::ReadAllBytes($icoP)
+            $ms = New-Object IO.MemoryStream(,$bytes)
+            $ic = New-Object Drawing.Icon($ms)
+            $cloned = [Drawing.Icon]$ic.Clone()
+            $ic.Dispose(); $ms.Dispose()
+            return $cloned
+        } catch {}
+    }
+    return $null
+}
+
+if (-not $SplashEvent) {
+    try {
+        $sp = New-Object Windows.Forms.Form
+        $sp.FormBorderStyle = 'None'; $sp.StartPosition = 'CenterScreen'; $sp.TopMost = $true
+        $sp.Text = 'Backup Manager — Запуск...'; $sp.ClientSize = New-Object Drawing.Size(400, 136); $sp.BackColor = [Drawing.Color]::White
+        $spIcon = Get-AppIconFromDisk $Dir
+        if ($spIcon) { $sp.Icon = $spIcon }
+        $spLogo = Get-LogoBitmapFromDisk $Dir
+        if ($spLogo) {
+            $pbS = New-Object Windows.Forms.PictureBox; $pbS.Image = $spLogo; $pbS.SizeMode = 'Zoom'
+            $pbS.Location = New-Object Drawing.Point(20, 22); $pbS.Size = New-Object Drawing.Size(44, 44); $sp.Controls.Add($pbS)
+        }
+        $lbST = New-Object Windows.Forms.Label; $lbST.Text = 'Backup Manager'; $lbST.Font = New-Object Drawing.Font('Segoe UI Semibold', 14); $lbST.Location = New-Object Drawing.Point(76, 20); $lbST.AutoSize = $true
+        $lbSS = New-Object Windows.Forms.Label; $lbSS.Text = 'Загрузка модулей и интерфейса...'; $lbSS.Font = New-Object Drawing.Font('Segoe UI', 9.5); $lbSS.ForeColor = [Drawing.Color]::FromArgb(96, 112, 134); $lbSS.Location = New-Object Drawing.Point(78, 50); $lbSS.Size = New-Object Drawing.Size(305, 22)
+        $pbSp = New-Object Windows.Forms.ProgressBar; $pbSp.Style = 'Marquee'; $pbSp.MarqueeAnimationSpeed = 28; $pbSp.Location = New-Object Drawing.Point(20, 92); $pbSp.Size = New-Object Drawing.Size(360, 12)
+        $sp.Add_Paint({ param($s, $e); $p = New-Object Drawing.Pen([Drawing.Color]::FromArgb(180, 198, 220), 1); $e.Graphics.DrawRectangle($p, 0, 0, $s.Width - 1, $s.Height - 1); $p.Dispose(); $br = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(15, 108, 189)); $e.Graphics.FillRectangle($br, 0, 0, $s.Width, 4); $br.Dispose() })
+        foreach ($c in @($lbST, $lbSS, $pbSp)) { $sp.Controls.Add($c) }
+        $script:psSplash = $sp; $script:psSplashLbl = $lbSS
+        $sp.Show(); $sp.Refresh(); [Windows.Forms.Application]::DoEvents()
+    } catch {}
+}
+
 . (Join-Path $Dir 'Telegram.ps1')
 . (Join-Path $Dir 'VM-Common.ps1')
 . (Join-Path $Dir 'Watchdog-Common.ps1')
@@ -57,13 +142,9 @@ $hasUpdater = Test-Path -LiteralPath $updScript
 if ($hasUpdater) { . $updScript -LibraryOnly -TargetDir $Dir }
 $appVerInfo = if ($hasUpdater) { Get-LocalVersionInfo $Dir } else { [pscustomobject]@{ version = '1.0.0'; date = ''; shortCommit = ''; installType = 'standalone'; gitBranch = '' } }
 
+# Быстрый старт: сразу читаем сохранённые JSON, а сканирование ВМ/Docker/размеров запускаем асинхронно после показа окна
 $syncMsgs = @()
-if (-not $WatchdogTab) {
-    try { $syncMsgs += @(Sync-VMLists $Dir) } catch { $syncMsgs += "ошибка сверки ВМ: $_" }
-    try { $syncMsgs += @(Sync-DockerVolumes $Dir) } catch { $syncMsgs += "ошибка сверки Docker: $_" }
-}
-$dockerUp = if ($WatchdogTab) { $false } else { $null -ne (Get-DockerVolumesNow) }
-
+$dockerUp = $false
 $bPath = Join-Path $Dir 'backup-vms.json';    $b = Get-Content $bPath -Raw -Encoding utf8 | ConvertFrom-Json
 $aPath = Join-Path $Dir 'autostart-vms.json'; $a = Get-Content $aPath -Raw -Encoding utf8 | ConvertFrom-Json
 
@@ -237,15 +318,29 @@ $form.ForeColor = $C_Text
 $form.AutoScaleMode = 'Dpi'
 Enable-DoubleBuffer $form
 
-$script:appIcon = $null
-$script:logoBmp = $null
-$iconFile = Join-Path $Dir 'BackupManager.ico'
-if (Test-Path -LiteralPath $iconFile) {
+$script:appIcon = Get-AppIconFromDisk $Dir
+$script:logoBmp = Get-LogoBitmapFromDisk $Dir
+if ($script:appIcon) { $form.Icon = $script:appIcon }
+
+function Restart-BackupManagerUI {
     try {
-        $script:appIcon = New-Object Drawing.Icon($iconFile)
-        $form.Icon = $script:appIcon
-        $script:logoBmp = (New-Object Drawing.Icon($iconFile, 32, 32)).ToBitmap()
-    } catch {}
+        foreach ($t in @($timer, $watchTimer, $bgSyncTimer, $updTimer, $restTimer)) {
+            if ($t) { try { $t.Stop(); $t.Dispose() } catch {} }
+        }
+        $parentDir = Split-Path -Path $Dir -Parent
+        $exeCand = @((Join-Path $Dir 'BackupManager.exe'), (Join-Path $parentDir 'BackupManager.exe')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($exeCand) {
+            Start-Process -FilePath $exeCand -WorkingDirectory ([IO.Path]::GetDirectoryName($exeCand))
+        } else {
+            Start-Process powershell.exe -ArgumentList "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Dir\Backup-Settings.ps1`""
+        }
+        $form.Hide()
+        $form.DialogResult = [Windows.Forms.DialogResult]::Cancel
+        $form.Close()
+        [Windows.Forms.Application]::Exit()
+    } finally {
+        [Environment]::Exit(0)
+    }
 }
 
 # --- Каркас: Левый сайдбар + Правая область (Шапка + Страница + Нижняя панель) ---
@@ -437,21 +532,8 @@ $cNowStat.Controls.Add($lEta); $cNowStat.Controls.Add($lDetail); $cNowStat.Contr
 
 $spNow1 = New-Object Windows.Forms.Panel; $spNow1.Dock = 'Top'; $spNow1.Height = 12; $spNow1.BackColor = $C_Bg
 
-# Оценка полного бэкапа
-$script:idleEstimate = ''
-try {
-    if ($WatchdogTab) { throw 'skip' }
-    $estBytes = 0.0; $estVMs = 0
-    foreach ($v in @($b.vms | Where-Object { $_.enabled })) {
-        $d = [IO.Path]::GetDirectoryName($v.vmx)
-        $estBytes += [double](Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike '*.lck*' } | Measure-Object Length -Sum).Sum
-        foreach ($x in @($v.extraFiles)) { if ($x -and (Test-Path -LiteralPath $x)) { $estBytes += (Get-Item -LiteralPath $x).Length } }
-        $estVMs++
-    }
-    if ($b.docker.enabled) { $estBytes += [math]::Max([double]300MB, [double](Get-ChildItem -LiteralPath $b.docker.stage -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum) }
-    $sp = Get-LastSpeed; $es = $estBytes / $sp + 120 * $estVMs
-    $script:idleEstimate = "Полный бэкап (всё включённое, {0:N0} ГБ) займёт ~{1} ч {2:D2} мин при ~{3:N0} МБ/с" -f ($estBytes / 1GB), [int][Math]::Floor($es / 3600), [int][Math]::Floor(($es % 3600) / 60), ($sp / 1MB)
-} catch {}
+# Оценка полного бэкапа вычисляется асинхронно в фоне после показа окна
+$script:idleEstimate = if ($WatchdogTab) { '' } else { 'Оценка размера полного бэкапа выполняется в фоне...' }
 
 # Карточка кнопок управления бэкапом (внизу)
 $cNowAct = New-Card '' 0 0 0 128 'Bottom'
@@ -1146,7 +1228,7 @@ $numSvcTo = New-Object Windows.Forms.NumericUpDown; $numSvcTo.Location = New-Obj
 
 $lSvcWsl  = New-Object Windows.Forms.Label; $lSvcWsl.Text = 'Дистр. WSL2:'; $lSvcWsl.Location = New-Object Drawing.Point(16, 72); $lSvcWsl.Size = New-Object Drawing.Size(118, 22)
 $cbSvcWsl = New-Object Windows.Forms.ComboBox; $cbSvcWsl.DropDownStyle = 'DropDown'; $cbSvcWsl.Location = New-Object Drawing.Point(138, 69); $cbSvcWsl.Size = New-Object Drawing.Size(200, 24); $cbSvcWsl.Text = [string]$svcInit.wslDistro
-if ($hasSvc) { foreach ($wd in @(Get-InstalledWslDistros)) { [void]$cbSvcWsl.Items.Add($wd) } }
+$script:wslLoaded = $false
 $lSvcCnt  = New-Object Windows.Forms.Label; $lSvcCnt.Text = 'Контейнеры (опц.):'; $lSvcCnt.Location = New-Object Drawing.Point(350, 72); $lSvcCnt.Size = New-Object Drawing.Size(128, 22)
 $tbSvcCnt = New-Object Windows.Forms.TextBox; $tbSvcCnt.Location = New-Object Drawing.Point(482, 69); $tbSvcCnt.Size = New-Object Drawing.Size(234, 24); $tbSvcCnt.Text = (@($svcInit.autoStartContainers) -join ', ')
 
@@ -1218,6 +1300,15 @@ function Get-ServiceConfigFromUI {
 
 function Refresh-ServiceView {
     if (-not $hasSvc) { $lSvcStat.Text = 'Модуль Service-Common.ps1 не найден.'; return }
+    if (-not $script:wslLoaded) {
+        $script:wslLoaded = $true
+        try {
+            $curW = $cbSvcWsl.Text
+            $cbSvcWsl.Items.Clear()
+            foreach ($wd in @(Get-InstalledWslDistros)) { [void]$cbSvcWsl.Items.Add($wd) }
+            $cbSvcWsl.Text = $curW
+        } catch {}
+    }
     try {
         $st = Get-BackupManagerServiceStatus $Dir
         if ($st.installed) {
@@ -1761,8 +1852,8 @@ $btImpProf = New-FlatButton 'Импортировать профиль...' 'seco
             $r = Import-BackupManagerProfile $ofd.FileName $tbPortPw.Text $Dir
             $lPortStat.Text = $r.message; $lPortStat.ForeColor = $C_Success
             if ([Windows.Forms.MessageBox]::Show("$($r.message)`n`nПерезапустить окно настроек, чтобы загрузить импортированные параметры?", 'Импорт выполнен', 'YesNo', 'Information') -eq 'Yes') {
-                Start-Process powershell.exe -ArgumentList "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Dir\Backup-Settings.ps1`""
-                $form.Close()
+                Restart-BackupManagerUI
+                return
             }
         } catch { $lPortStat.Text = "Ошибка импорта: $_"; $lPortStat.ForeColor = $C_Danger }
     }
@@ -1946,8 +2037,8 @@ $updTimer.Add_Tick({
             Refresh-UpdateView
             if ($res.updated) {
                 if ([Windows.Forms.MessageBox]::Show("$($res.message)`n`nПерезапустить окно настроек?", 'Обновление установлено', 'YesNo', 'Information') -eq 'Yes') {
-                    Start-Process powershell.exe -ArgumentList "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Dir\Backup-Settings.ps1`""
-                    $form.Close(); return
+                    Restart-BackupManagerUI
+                    return
                 }
             }
         } else {
@@ -1958,8 +2049,8 @@ $updTimer.Add_Tick({
         if ($res.ok) {
             $lUpdStatus.Text = $res.message; $lUpdStatus.ForeColor = $C_Success; $tbUpdLog.Text = $res.message; Refresh-UpdateView
             if ([Windows.Forms.MessageBox]::Show("$($res.message)`n`nПерезапустить окно настроек?", 'Откат выполнен', 'YesNo', 'Information') -eq 'Yes') {
-                Start-Process powershell.exe -ArgumentList "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Dir\Backup-Settings.ps1`""
-                $form.Close(); return
+                Restart-BackupManagerUI
+                return
             }
         } else {
             $lUpdStatus.Text = "Ошибка отката: $($res.message)"; $lUpdStatus.ForeColor = $C_Danger; $tbUpdLog.Text = $res.message
@@ -2081,15 +2172,140 @@ Refresh-Watchdog
 Refresh-UpdateView
 Select-Page $(if ($WatchdogTab) { 'watchdog' } else { 'now' })
 
-if ($syncMsgs) { try { $escSync = @($syncMsgs | ForEach-Object { Escape-TelegramHtml $_ }); Send-Telegram ("🆕 <b>$(Escape-TelegramHtml $env:COMPUTERNAME): списки обновлены</b>`n" + ($escSync -join "`n")) -Retries 1 -RetryDelaySeconds 0 -TimeoutSec 5 | Out-Null } catch {} }
+$script:bgSyncPs = $null; $script:bgSyncAsync = $null
+$bgSyncTimer = New-Object Windows.Forms.Timer; $bgSyncTimer.Interval = 250
+$bgSyncTimer.Add_Tick({
+    if (-not $script:bgSyncAsync -or -not $script:bgSyncAsync.IsCompleted) { return }
+    $bgSyncTimer.Stop()
+    $res = $null
+    try {
+        $outCol = $script:bgSyncPs.EndInvoke($script:bgSyncAsync)
+        if ($outCol -and $outCol.Count -gt 0) { $res = $outCol[$outCol.Count - 1] }
+    } catch {}
+    finally {
+        try { $script:bgSyncPs.Dispose() } catch {}
+        $script:bgSyncPs = $null; $script:bgSyncAsync = $null
+    }
+    if (-not $res) { return }
+
+    if ($res.idleEstimate) { $script:idleEstimate = [string]$res.idleEstimate; Refresh-Now }
+    $dockerUp = [bool]$res.dockerUp
+    if ($dockerUp) { $lDock.Text = 'Тома копируются папками с сохранением прав (.docker-perms) и симлинков (.docker-symlinks).' }
+    else { $lDock.Text = 'Docker сейчас не запущен — показан последний известный список томов (нажмите «Обновить тома» после запуска Docker).' }
+
+    # Подгружаем обновлённые ВМ и тома, если синхронизация внесла изменения
+    if ($res.msgs -and @($res.msgs).Count -gt 0) {
+        try {
+            $bNew = Get-Content $bPath -Raw -Encoding utf8 | ConvertFrom-Json
+            $aNew = Get-Content $aPath -Raw -Encoding utf8 | ConvertFrom-Json
+            foreach ($nv in @($bNew.vms | Where-Object { $_ })) {
+                if (-not ($script:vmItems | Where-Object { $_.vmx -eq $nv.vmx })) {
+                    $kc = if ($null -ne $nv.PSObject.Properties['keepCopies'] -and [int]$nv.keepCopies -ge 1) { [int]$nv.keepCopies } else { 1 }
+                    [void]$script:vmItems.Add([pscustomobject]@{ name = [string]$nv.name; enabled = [bool]$nv.enabled; mode = $(if ($nv.mode -eq 'suspend') {'suspend'} else {'shutdown'}); keepCopies = $kc; manual = $false; vmx = [string]$nv.vmx; dest = [string]$nv.dest; extraFiles = @($nv.extraFiles | Where-Object { $_ }) })
+                }
+            }
+            Rebuild-VmListBox $lbBackup.SelectedIndex
+            foreach ($na in @($aNew.vms | Where-Object { $_ })) {
+                if (-not ($script:autoItems | Where-Object { $_.vmx -eq $na.vmx })) {
+                    [void]$script:autoItems.Add([pscustomobject]@{ name = [string]$na.name; enabled = [bool]$na.enabled; vmx = [string]$na.vmx })
+                    $ai = $lbAuto.Items.Add(("{0}     ({1})" -f $na.name, $na.vmx)); $lbAuto.SetItemChecked($ai, [bool]$na.enabled)
+                }
+                if (-not ($script:watchItems | Where-Object { $_.vmx -eq $na.vmx })) {
+                    [void]$script:watchItems.Add([pscustomobject]@{ name = [string]$na.name; enabled = $false; vmx = [string]$na.vmx })
+                    $wi = $lbWatch.Items.Add(("{0}     ({1})" -f $na.name, $na.vmx)); $lbWatch.SetItemChecked($wi, $false)
+                }
+            }
+            $curVols = @(for ($k = 0; $k -lt $lbDock.Items.Count; $k++) { [string]$lbDock.Items[$k] })
+            foreach ($dv in @($bNew.docker.volumes | Where-Object { $_ })) {
+                if ($curVols -notcontains [string]$dv.name) {
+                    $di = $lbDock.Items.Add([string]$dv.name); $lbDock.SetItemChecked($di, [bool]$dv.enabled)
+                }
+            }
+            $b.docker | Add-Member -NotePropertyName volumes -NotePropertyValue @($bNew.docker.volumes | Where-Object { $_ }) -Force
+            Fill-RestoreObjects
+        } catch {}
+        $lFooterInfo.Text = "Списки обновлены: " + ((@($res.msgs) | Select-Object -First 2) -join ' · ')
+        $lFooterInfo.ForeColor = $C_Success
+    } else {
+        $lFooterInfo.Text = 'Новые ВМ и тома Docker проверены — списки актуальны.'
+        $lFooterInfo.ForeColor = $C_Muted
+    }
+
+    # Добавляем живые контейнеры в список Сторожа Docker
+    if ($res.dockerContainers -and @($res.dockerContainers).Count -gt 0) {
+        $existingDw = @(for ($k = 0; $k -lt $lbDw.Items.Count; $k++) { [string]$lbDw.Items[$k] })
+        foreach ($cn in @($res.dockerContainers)) {
+            if ($existingDw -notcontains [string]$cn) {
+                $idx = $lbDw.Items.Add([string]$cn); $lbDw.SetItemChecked($idx, $false)
+            }
+        }
+    }
+})
 
 $form.Add_Shown({
+    Close-SplashWindow
     Scroll-LogEnd
+    $form.Activate()
+    if (-not $WatchdogTab) {
+        $lFooterInfo.Text = '⏳ Фоновая проверка ВМ, томов Docker и расчёт размера бэкапа...'
+        $lFooterInfo.ForeColor = $C_Accent
+        try {
+            $psBg = [PowerShell]::Create()
+            [void]$psBg.AddScript({
+                param($WorkDir)
+                . (Join-Path $WorkDir 'Telegram.ps1')
+                . (Join-Path $WorkDir 'VM-Common.ps1')
+                $msgs = @()
+                try { $msgs += @(Sync-VMLists $WorkDir) } catch { $msgs += "ошибка сверки ВМ: $_" }
+                $volsNow = $null
+                try { $volsNow = Get-DockerVolumesNow } catch {}
+                $dkUp = ($null -ne $volsNow)
+                if ($dkUp) {
+                    try { $msgs += @(Sync-DockerVolumes $WorkDir) } catch { $msgs += "ошибка сверки Docker: $_" }
+                }
+                $containers = @()
+                if ($dkUp) {
+                    try { $containers = @(& (Resolve-DockerExe) ps -a --format '{{.Names}}' 2>$null | Where-Object { $_ } | Sort-Object -Unique) } catch {}
+                }
+                $estTxt = ''
+                try {
+                    $cfg = Get-Content (Join-Path $WorkDir 'backup-vms.json') -Raw -Encoding utf8 | ConvertFrom-Json
+                    $estBytes = 0.0; $estVMs = 0
+                    foreach ($v in @($cfg.vms | Where-Object { $_.enabled })) {
+                        $d = [IO.Path]::GetDirectoryName($v.vmx)
+                        if ($d -and (Test-Path -LiteralPath $d)) {
+                            $estBytes += [double](Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike '*.lck*' } | Measure-Object Length -Sum).Sum
+                        }
+                        foreach ($x in @($v.extraFiles)) { if ($x -and (Test-Path -LiteralPath $x)) { $estBytes += (Get-Item -LiteralPath $x).Length } }
+                        $estVMs++
+                    }
+                    if ($cfg.docker -and $cfg.docker.enabled -and $cfg.docker.stage -and (Test-Path -LiteralPath $cfg.docker.stage)) {
+                        $estBytes += [math]::Max([double]300MB, [double](Get-ChildItem -LiteralPath $cfg.docker.stage -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum)
+                    }
+                    $sp = Get-LastSpeed; $es = $estBytes / $sp + 120 * $estVMs
+                    $estTxt = "Полный бэкап (всё включённое, {0:N0} ГБ) займёт ~{1} ч {2:D2} мин при ~{3:N0} МБ/с" -f ($estBytes / 1GB), [int][Math]::Floor($es / 3600), [int][Math]::Floor(($es % 3600) / 60), ($sp / 1MB)
+                } catch {}
+                if ($msgs.Count -gt 0) {
+                    try {
+                        $esc = @($msgs | ForEach-Object { Escape-TelegramHtml $_ })
+                        Send-Telegram ("🆕 <b>$(Escape-TelegramHtml $env:COMPUTERNAME): списки обновлены</b>`n" + ($esc -join "`n")) -Retries 1 -RetryDelaySeconds 0 -TimeoutSec 5 | Out-Null
+                    } catch {}
+                }
+                return [pscustomobject]@{ msgs = @($msgs); dockerUp = $dkUp; dockerContainers = @($containers); idleEstimate = $estTxt }
+            }).AddArgument($Dir)
+            $script:bgSyncPs = $psBg
+            $script:bgSyncAsync = $psBg.BeginInvoke()
+            $bgSyncTimer.Start()
+        } catch {}
+    }
     if (-not $WatchdogTab -and $hasUpdater -and $updCfg.autoCheck) { Start-UpdaterAction 'Check' @() -Silent }
 })
 $form.Add_FormClosed({
+    Close-SplashWindow
     $timer.Stop(); $timer.Dispose()
     $watchTimer.Stop(); $watchTimer.Dispose()
+    if ($bgSyncTimer) { $bgSyncTimer.Stop(); $bgSyncTimer.Dispose() }
+    if ($script:bgSyncPs) { try { $script:bgSyncPs.Stop(); $script:bgSyncPs.Dispose() } catch {} }
     if ($updTimer) { $updTimer.Stop(); $updTimer.Dispose() }
     if ($restTimer) { $restTimer.Stop(); $restTimer.Dispose() }
     if ($script:updProc) { try { $script:updProc.Dispose() } catch {} }
@@ -2099,4 +2315,4 @@ $form.Add_FormClosed({
     foreach ($f in $script:managedFonts) { try { $f.Dispose() } catch {} }
 })
 
-[void]$form.ShowDialog()
+try { [void]$form.ShowDialog() } finally { Close-SplashWindow }
