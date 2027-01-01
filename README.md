@@ -34,7 +34,8 @@
 
 ## Возможности
 
-- **Нативная служба Windows (`BackupManagerService.exe`):** запуск при включении ПК **до входа в систему** от указанного пользователя (пароль хранится только в **Windows SCM / LSA Secrets**, не в файлах), запуск Docker (`Docker Desktop` или 100% headless `Docker CE в WSL2`), автозапуск ВМ (с поддержкой `Session 0 / Headless`), мониторинг USB ИБП, сторож ВМ/Docker и плановые бэкапы — всё настраивается в разделе **«⚙ Служба Windows»**.
+- **Единый графический установщик (`BackupManager-Setup.exe`):** один `.exe`-файл со всеми скриптами и бинарниками внутри — автоматически находит уже установленную версию (кнопка **«Обновить»** с сохранением всех настроек и снимком отката) либо выполняет чистую установку (**«Установить»**), создаёт ярлыки на рабочем столе и в меню «Пуск».
+- **Нативная служба Windows в едином `BackupManager.exe`:** запуск при включении ПК **до входа в систему** от указанного пользователя (пароль хранится только в **Windows SCM / LSA Secrets**, не в файлах), запуск Docker (`Docker Desktop` или 100% headless `Docker CE в WSL2`), автозапуск ВМ (с поддержкой `Session 0 / Headless`), мониторинг USB ИБП, сторож ВМ/Docker и плановые бэкапы — всё настраивается в разделе **«⚙ Служба Windows»**.
 - **Восстановление из бэкапа (GUI + CLI):** выбор любой копии (последняя или архив `_versions\дата`), проверка свободного места, восстановление ВМ (в исходную или другую папку + автозапуск), томов Docker (с правами и симлинками) и файлов проектов Docker (`Restore-Backup.ps1`).
 - **Хранение N версий (Retention):** отдельное количество копий (`keepCopies`, 1–30) для каждой ВМ и для Docker, автоматическая ротация старых архивов и закрепление «вечных» копий (`.pinned`).
 - **Проверка свободного места до старта бэкапа:** работает и на локальных дисках, и на SMB/UNC NAS (`GetDiskFreeSpaceExW`) — при нехватке места сервисы не останавливаются.
@@ -49,7 +50,7 @@
 - **Хранилище и NAS:** переключение между **NAS (SMB)** (IP, шары, шифрованное хранение пароля Windows DPAPI в `nas-credentials.json` + подключение через Win32 `WNetAddConnection2W`) и **локальным/внешним диском**, настройка локального буфера (stage) и проверка доступа/свободного места.
 - **Telegram Bot API:** поддержка **нескольких Chat ID** (личные, группы `-100...`, каналы), выборочное включение, тест доставки по каждому получателю, HTML-экранирование и fallback при HTTP 400.
 - **Контроль версий и обновление из программы:** проверка обновлений с GitHub (`git` или `github-api` — для публичного репозитория токен не требуется), AST-проверка синтаксиса до замены, строгая защита пользовательских конфигов и откат по снимкам `Scripts\_backups\`.
-- **Автоматическая сборка `BackupManager.exe` и `BackupManagerService.exe`:** GitHub Actions на `windows-latest` прогоняет все тесты PowerShell 5.1 и публикует оба бинарника (GUI-лаунчер + службу Windows) со встроенным значком в каждом GitHub Release.
+- **Автоматическая сборка `BackupManager-Setup.exe` и `BackupManager.exe`:** GitHub Actions на `windows-latest` прогоняет все тесты PowerShell 5.1, GUI smoke-тесты и тесты установщика, собирает единый `BackupManager.exe` (интерфейс + служба Windows) и установщик `BackupManager-Setup.exe` со встроенным значком в каждом GitHub Release.
 
 ---
 
@@ -86,8 +87,12 @@
 - Windows 10 / 11 (встроенный Windows PowerShell 5.1, `robocopy`, WSH, `.NET Framework 4.x`).
 - Docker Desktop (для копирования томов используется образ `alpine:3.20`) и/или VMware Workstation (`vmrun.exe` и `docker.exe` находятся автоматически).
 
-### Шаг 1. Получите файлы
-Скачайте готовый архив `BackupManager-vX.Y.Z.zip` и `BackupManager.exe` из раздела **Releases** репозитория (или клонируйте репозиторий через `git clone`), затем распакуйте в рабочую папку (например `C:\Users\<Имя>\Scripts` или `C:\BackupManager`).
+### Шаг 1. Установка или обновление (один файл)
+**Рекомендуемый способ:** скачайте **`BackupManager-Setup.exe`** из раздела **Releases** и запустите его:
+- Если программа уже установлена на ПК — установщик сам найдёт её папку, сохранит все ваши конфиги/пароли/расписание, создаст снимок отката и покажет кнопку **«Обновить»**.
+- Если программы ещё нет — предложит папку установки, создаст ярлыки и покажет кнопку **«Установить»**.
+
+*(Альтернатива — портативный архив `BackupManager-vX.Y.Z.zip` или `git clone`.)*
 
 ### Шаг 2. Запустите окно настроек
 Запустите `BackupManager.exe` (или напрямую через PowerShell):
@@ -201,8 +206,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Scripts\Update-Backup
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Scripts\Update-BackupManager.ps1" -Rollback
 ```
 
-### Сборка `BackupManager.exe` и релизы
-- При пуше тега `v*` (например `v1.3.0`) GitHub Actions (`.github/workflows/release.yml`) на `windows-latest` автоматически прогоняет оба теста PowerShell 5.1, собирает нативный C#-лаунчер `BackupManager.exe` (без консоли, со встроенным `BackupManager.ico` и версией из `VERSION`) и публикует **GitHub Release** с файлами `BackupManager.exe`, `BackupManager-vX.Y.Z.zip` и `SHA256SUMS.txt`.
+### Сборка `BackupManager.exe`, `BackupManager-Setup.exe` и релизы
+- При пуше тега `v*` (например `v2.2.0`) GitHub Actions (`.github/workflows/release.yml`) на `windows-latest` автоматически прогоняет все тесты PowerShell 5.1, реальные Windows GUI smoke-тесты и тесты установщика, собирает единый `BackupManager.exe` (GUI + служба Windows) и установщик `BackupManager-Setup.exe`, и публикует **GitHub Release** с файлами `BackupManager-Setup.exe`, `BackupManager.exe`, `BackupManager-vX.Y.Z.zip` и `SHA256SUMS.txt`.
 - Локальная сборка на Windows (Visual Studio не нужна, используется встроенный `.NET Framework csc.exe`):
 
 ```powershell
@@ -225,11 +230,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Scripts\Build-Exe.ps1
 
 ## Тестирование
 
-Оба автотеста запускаются безопасно без Docker, VMware и обращений к NAS:
+Автотесты запускаются безопасно без Docker, VMware и обращений к NAS:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Recovery.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Updater.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-GuiSmoke.ps1 -LauncherExe .\dist\BackupManager.exe
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Setup.ps1 -SetupExe .\dist\BackupManager-Setup.exe
 ```
 
 ---

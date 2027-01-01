@@ -1,5 +1,6 @@
 {
-  "version": "2.1.2",
+  "name": "BackupManager-Docker-VMware",
+  "version": "2.2.0",
   "date": "2027-01-01",
-  "channel": "main"
+  "minPowerShell": "5.1"
 }

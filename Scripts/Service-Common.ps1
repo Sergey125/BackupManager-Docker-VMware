@@ -84,9 +84,11 @@ function Save-ServiceConfig($cfg, [string]$dir = $PSScriptRoot) {
 function Resolve-ServiceExePath([string]$dir = $PSScriptRoot) {
     $parent = Split-Path -Path $dir -Parent
     foreach ($cand in @(
-        (Join-Path $dir 'BackupManagerService.exe'),
+        (Join-Path $parent 'BackupManager.exe'),
+        (Join-Path $dir 'BackupManager.exe'),
+        (Join-Path (Join-Path $parent 'dist') 'BackupManager.exe'),
         (Join-Path $parent 'BackupManagerService.exe'),
-        (Join-Path (Join-Path $parent 'dist') 'BackupManagerService.exe')
+        (Join-Path $dir 'BackupManagerService.exe')
     )) {
         if ($cand -and (Test-Path -LiteralPath $cand)) { return $cand }
     }

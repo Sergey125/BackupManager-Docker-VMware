@@ -57,14 +57,14 @@ try {
     # --- Установка / обновление службы ---
     if (-not $ExePath) { $ExePath = Resolve-ServiceExePath $dir }
     if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath)) {
-        Write-Host 'Файл BackupManagerService.exe не найден — собираю автоматически через Build-Exe.ps1...' -ForegroundColor Cyan
+        Write-Host 'Файл BackupManager.exe не найден — собираю автоматически через Build-Exe.ps1...' -ForegroundColor Cyan
         $parent = Split-Path -Path $dir -Parent
-        $targetExe = Join-Path $parent 'BackupManagerService.exe'
-        & (Join-Path $dir 'Build-Exe.ps1') -ServiceOnly -ServiceOutFile $targetExe
+        $targetExe = Join-Path $parent 'BackupManager.exe'
+        & (Join-Path $dir 'Build-Exe.ps1') -OutFile $targetExe
         $ExePath = $targetExe
     }
     $ExePath = [IO.Path]::GetFullPath($ExePath)
-    $binPath = "`"$ExePath`" --scripts-dir `"$dir`""
+    $binPath = "`"$ExePath`" --service --scripts-dir `"$dir`""
 
     $isLocalSystem = (-not $RunAsUser) -or ($RunAsUser -match '^(?i)(LocalSystem|NT AUTHORITY\\SYSTEM|SYSTEM)$')
     $acctName = $null

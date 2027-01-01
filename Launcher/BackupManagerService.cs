@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -603,11 +603,13 @@ namespace BackupManagerService
             return string.Join(" ", quoted.ToArray());
         }
 
-        public static int Main(string[] args)
+        public static int Run(string[] args)
         {
             bool consoleMode = false;
             bool testConfig = false;
+            bool serviceMode = false;
             string customDir = "";
+            string outFile = "";
 
             if (args != null)
             {
@@ -616,9 +618,14 @@ namespace BackupManagerService
                     string a = args[i];
                     if (string.Equals(a, "--console", StringComparison.OrdinalIgnoreCase)) consoleMode = true;
                     else if (string.Equals(a, "--test-config", StringComparison.OrdinalIgnoreCase)) testConfig = true;
+                    else if (string.Equals(a, "--service", StringComparison.OrdinalIgnoreCase)) serviceMode = true;
                     else if (string.Equals(a, "--scripts-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     {
                         customDir = args[++i];
+                    }
+                    else if (string.Equals(a, "--out", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        outFile = args[++i];
                     }
                 }
             }
@@ -638,12 +645,17 @@ namespace BackupManagerService
                 outObj["runVmWatchdog"] = cfg.runVmWatchdog;
                 outObj["runDockerWatchdog"] = cfg.runDockerWatchdog;
                 outObj["runScheduledBackup"] = cfg.runScheduledBackup;
-                Console.WriteLine(ser.Serialize(outObj));
+                string json = ser.Serialize(outObj);
+                if (!string.IsNullOrEmpty(outFile))
+                {
+                    File.WriteAllText(outFile, json, new UTF8Encoding(false));
+                }
+                Console.WriteLine(json);
                 return 0;
             }
 
             var svc = new BackupManagerSvc(scriptsDir);
-            if (consoleMode || Environment.UserInteractive)
+            if (consoleMode || (!serviceMode && Environment.UserInteractive))
             {
                 svc.StartConsole();
                 return 0;

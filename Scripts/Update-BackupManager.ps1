@@ -511,14 +511,24 @@ function Copy-ProgramFiles([string]$srcScriptsDir, [string]$dstScriptsDir) {
         [IO.File]::Copy($f.FullName, $dstPath, $true)
     }
 
-    # Если работаем внутри структуры репозитория (<root>\Scripts), обновляем также VERSION/CHANGELOG/README/tests
+    # Если работаем внутри структуры проекта (<root>\Scripts), обновляем также VERSION/CHANGELOG/README/Launcher/tests
     $srcRoot = Split-Path -Path $srcScriptsDir -Parent
     $dstRoot = Split-Path -Path $dstScriptsDir -Parent
     $tasksChanged = $false
-    if ($srcRoot -and $dstRoot -and ((Test-Path -LiteralPath (Join-Path $dstRoot 'VERSION')) -or (Test-Path -LiteralPath (Join-Path $dstRoot 'tests')) -or (Test-Path -LiteralPath (Join-Path $dstRoot '.git')))) {
+    $hasProjectLayout = $srcRoot -and $dstRoot -and (
+        ([IO.Path]::GetFileName($dstScriptsDir) -ieq 'Scripts') -or
+        (Test-Path -LiteralPath (Join-Path $dstRoot 'VERSION')) -or
+        (Test-Path -LiteralPath (Join-Path $dstRoot 'BackupManager.exe')) -or
+        (Test-Path -LiteralPath (Join-Path $dstRoot 'Launcher')) -or
+        (Test-Path -LiteralPath (Join-Path $dstRoot 'tests')) -or
+        (Test-Path -LiteralPath (Join-Path $dstRoot '.git'))
+    )
+    if ($hasProjectLayout) {
         foreach ($rf in @('VERSION', 'CHANGELOG.md', 'README.md', 'LICENSE', '.gitignore', '.gitattributes')) {
             $sp = Join-Path $srcRoot $rf
-            if (Test-Path -LiteralPath $sp) { [IO.File]::Copy($sp, (Join-Path $dstRoot $rf), $true) }
+            if (Test-Path -LiteralPath $sp) {
+                try { [IO.File]::Copy($sp, (Join-Path $dstRoot $rf), $true) } catch {}
+            }
         }
         $srcLauncher = Join-Path $srcRoot 'Launcher'
         if (Test-Path -LiteralPath $srcLauncher) {
@@ -529,9 +539,8 @@ function Copy-ProgramFiles([string]$srcScriptsDir, [string]$dstScriptsDir) {
             }
         }
         $srcTests = Join-Path $srcRoot 'tests'
-        if (Test-Path -LiteralPath $srcTests) {
+        if ((Test-Path -LiteralPath $srcTests) -and (Test-Path -LiteralPath (Join-Path $dstRoot 'tests'))) {
             $dstTests = Join-Path $dstRoot 'tests'
-            New-Item -ItemType Directory -Force $dstTests | Out-Null
             foreach ($tf in @(Get-ChildItem -LiteralPath $srcTests -Filter '*.ps1' -File -ErrorAction SilentlyContinue)) {
                 [IO.File]::Copy($tf.FullName, (Join-Path $dstTests $tf.Name), $true)
             }
@@ -543,6 +552,7 @@ function Copy-ProgramFiles([string]$srcScriptsDir, [string]$dstScriptsDir) {
                 $dp = Join-Path $dstTasks $xf.Name
                 if (-not (Test-Path -LiteralPath $dp) -or ((Get-FileHash -LiteralPath $xf.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $dp -Algorithm SHA256).Hash)) {
                     $tasksChanged = $true
+                    try { [IO.File]::Copy($xf.FullName, $dp, $true) } catch {}
                 }
             }
         }
@@ -555,6 +565,43 @@ function Copy-ProgramFiles([string]$srcScriptsDir, [string]$dstScriptsDir) {
         vmHelperChanged = (($changed + $added) -contains 'VM-Helper.ps1')
         tasksChanged    = $tasksChanged
     }
+}
+
+function Sync-ProgramExecutables([string]$dir) {
+    $rebuilt = @()
+    $buildScript = Join-Path $dir 'Build-Exe.ps1'
+    if (-not (Test-Path -LiteralPath $buildScript)) { return @() }
+    $parent = Split-Path -Path $dir -Parent
+    $launcherDir = @(
+        $(if ($parent) { Join-Path $parent 'Launcher' } else { '' }),
+        (Join-Path $dir 'Launcher')
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    if (-not $launcherDir) { return @() }
+
+    # Пересобираем единый BackupManager.exe (GUI-лаунчер + служба Windows)
+    $guiTargets = @((Join-Path $dir 'BackupManager.exe'), $(if ($parent) { Join-Path $parent 'BackupManager.exe' } else { '' })) |
+        Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    if ($guiTargets.Count -gt 0 -and (Test-Path -LiteralPath (Join-Path $launcherDir 'BackupManagerLauncher.cs'))) {
+        $tmpExe = Join-Path ([IO.Path]::GetTempPath()) ("BackupManager-upd-" + [guid]::NewGuid().ToString('N') + '.exe')
+        try {
+            & $buildScript -OutFile $tmpExe | Out-Null
+            if (Test-Path -LiteralPath $tmpExe) {
+                foreach ($gt in $guiTargets) {
+                    try {
+                        [IO.File]::Copy($tmpExe, $gt, $true)
+                        $rebuilt += ([IO.Path]::GetFileName($gt))
+                    } catch {
+                        Write-UpdateLog "Не удалось заменить $gt (файл занят работающей службой — обновите через BackupManager-Setup.exe от имени администратора): $($_.Exception.Message)" $dir
+                    }
+                }
+            }
+        } catch {
+            Write-UpdateLog "Не удалось пересобрать BackupManager.exe: $($_.Exception.Message)" $dir
+        } finally {
+            if (Test-Path -LiteralPath $tmpExe) { Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    return @($rebuilt | Select-Object -Unique)
 }
 
 function Sync-GitCacheRepo([string]$dir, $cfg) {
@@ -814,6 +861,12 @@ function Invoke-ApplyUpdate([string]$dir, $cfg, $local, [switch]$ForceApply) {
             $copyInfo = Copy-ProgramFiles $srcScripts $dir
         }
 
+        # 5. Автоматически пересобираем BackupManager.exe / BackupManagerService.exe, чтобы EXE и скрипты всегда совпадали
+        $rebuiltExes = @(Sync-ProgramExecutables $dir)
+        if ($rebuiltExes.Count -gt 0) {
+            $copyInfo.changedFiles = @($copyInfo.changedFiles) + @($rebuiltExes)
+        }
+
         Save-UpdateState @{
             version   = $check.remoteVersion
             commit    = $check.remoteCommit
@@ -822,7 +875,8 @@ function Invoke-ApplyUpdate([string]$dir, $cfg, $local, [switch]$ForceApply) {
             mode      = $mode
         } $dir
 
-        $msg = "Обновлено: v$($local.version) -> v$($check.remoteVersion) ($($check.shortCommit)). Снимок для отката: $snapName"
+        $exeNote = if ($rebuiltExes.Count -gt 0) { " Обновлены EXE: $($rebuiltExes -join ', ')." } else { '' }
+        $msg = "Обновлено: v$($local.version) -> v$($check.remoteVersion) ($($check.shortCommit)).$exeNote Снимок для отката: $snapName"
         Write-UpdateLog $msg $dir
         if ($cfg.notifyTelegram -and (Test-Path -LiteralPath (Join-Path $dir 'Telegram.ps1'))) {
             try {

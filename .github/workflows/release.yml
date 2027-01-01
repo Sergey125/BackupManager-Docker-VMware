@@ -27,20 +27,23 @@ jobs:
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Updater.ps1
 
-      - name: Build BackupManager.exe & BackupManagerService.exe
+      - name: Build Unified BackupManager.exe (GUI + Windows Service)
         shell: powershell
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Scripts\Build-Exe.ps1 -OutFile .\dist\BackupManager.exe -ServiceOutFile .\dist\BackupManagerService.exe
-          $svcCheck = & .\dist\BackupManagerService.exe --test-config --scripts-dir .\Scripts
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Scripts\Build-Exe.ps1 -OutFile .\dist\BackupManager.exe
+          $svcOut = Join-Path ([IO.Path]::GetTempPath()) 'bm-svc-check.json'
+          $pChk = Start-Process -FilePath .\dist\BackupManager.exe -ArgumentList @('--test-config', '--scripts-dir', '.\Scripts', '--out', $svcOut) -Wait -PassThru
+          if ($pChk.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $svcOut)) { throw 'BackupManager.exe --test-config failed' }
+          $svcCheck = Get-Content -LiteralPath $svcOut -Raw -Encoding utf8
           Write-Host "Service self-check: $svcCheck"
           $svcObj = $svcCheck | ConvertFrom-Json
-          if (-not $svcObj.ok) { throw 'BackupManagerService.exe --test-config failed' }
+          if (-not $svcObj.ok) { throw 'BackupManager.exe --test-config returned ok=false' }
 
       - name: Run Real Windows GUI & Launcher Smoke Tests
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-GuiSmoke.ps1 -LauncherExe .\dist\BackupManager.exe
 
-      - name: Package Release Archive
+      - name: Package Release Archive & Build Setup Installer
         shell: powershell
         run: |
           $ver = (Get-Content .\VERSION -Raw -Encoding utf8).Trim()
@@ -49,7 +52,6 @@ jobs:
           New-Item -ItemType Directory -Force $stage | Out-Null
 
           Copy-Item .\dist\BackupManager.exe (Join-Path $stage 'BackupManager.exe')
-          Copy-Item .\dist\BackupManagerService.exe (Join-Path $stage 'BackupManagerService.exe')
           foreach ($f in @('README.md', 'CHANGELOG.md', 'LICENSE', 'VERSION', '.gitignore', '.gitattributes')) {
             if (Test-Path $f) { Copy-Item $f $stage }
           }
@@ -60,20 +62,26 @@ jobs:
           $zipPath = ".\dist\BackupManager-$tag.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
 
-          $hashes = foreach ($file in @(Get-Item .\dist\BackupManager.exe, .\dist\BackupManagerService.exe, $zipPath)) {
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Scripts\Build-Exe.ps1 -SetupOnly -PayloadZip $zipPath -SetupOutFile .\dist\BackupManager-Setup.exe
+
+          $hashes = foreach ($file in @(Get-Item .\dist\BackupManager-Setup.exe, .\dist\BackupManager.exe, $zipPath)) {
             $h = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$h  $($file.Name)"
           }
           [IO.File]::WriteAllLines('.\dist\SHA256SUMS.txt', [string[]]$hashes, (New-Object Text.UTF8Encoding $false))
-          Write-Host "Packaged $zipPath"
+          Write-Host "Packaged $zipPath and .\dist\BackupManager-Setup.exe"
+
+      - name: Run Windows Setup Installer Tests (Install & Update)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Setup.ps1 -SetupExe .\dist\BackupManager-Setup.exe
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: BackupManager-windows
           path: |
+            dist/BackupManager-Setup.exe
             dist/BackupManager.exe
-            dist/BackupManagerService.exe
             dist/BackupManager-*.zip
             dist/SHA256SUMS.txt
 
@@ -83,7 +91,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
+            dist/BackupManager-Setup.exe
             dist/BackupManager.exe
-            dist/BackupManagerService.exe
             dist/BackupManager-*.zip
             dist/SHA256SUMS.txt

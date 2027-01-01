@@ -52,6 +52,19 @@ namespace BMWinDpi {
 
 [Windows.Forms.Application]::EnableVisualStyles()
 [Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false)
+try {
+    [Windows.Forms.Application]::SetUnhandledExceptionMode([Windows.Forms.UnhandledExceptionMode]::CatchException)
+    [Windows.Forms.Application]::add_ThreadException({
+        param($sender, $ev)
+        try { if (Get-Command Close-SplashWindow -ErrorAction SilentlyContinue) { Close-SplashWindow } } catch {}
+        $ex = $ev.Exception
+        $errMsg = "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] WINFORMS THREAD EXCEPTION:`r`n$ex`r`n"
+        try { [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'Backup-Settings-error.log'), $errMsg, (New-Object Text.UTF8Encoding $false)) } catch {}
+        if (-not $SmokeTest) {
+            try { [Windows.Forms.MessageBox]::Show("Ошибка интерфейса Backup Manager:`n$($ex.Message)`n`nПодробности записаны в Scripts\Backup-Settings-error.log", 'Backup Manager — Ошибка', 'OK', 'Error') | Out-Null } catch {}
+        }
+    })
+} catch {}
 
 $Dir = $PSScriptRoot
 
@@ -489,6 +502,50 @@ $pFooter.Add_SizeChanged({ $lFooterInfo.Width = [Math]::Max(180, $pFooter.Client
 $pFooter.Controls.Add($lFooterInfo); $pFooter.Controls.Add($pFooterBtns)
 $pRight.Controls.Add($pContent); $pRight.Controls.Add($pHeader); $pRight.Controls.Add($pFooter)
 
+function New-TelegramBadgeBitmap([int]$size = 18) {
+    try {
+        $bmp = New-Object Drawing.Bitmap($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [Drawing.Graphics]::FromImage($bmp)
+        try {
+            $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+            $g.Clear([Drawing.Color]::Transparent)
+            $s = [float]($size / 24.0)
+            $rect = New-Object Drawing.RectangleF((0.6 * $s), (0.6 * $s), (22.8 * $s), (22.8 * $s))
+            $bgBrush = New-Object Drawing.Drawing2D.LinearGradientBrush(
+                (New-Object Drawing.PointF(0, 0)),
+                (New-Object Drawing.PointF(0, [float]$size)),
+                [Drawing.Color]::FromArgb(42, 171, 238),
+                [Drawing.Color]::FromArgb(34, 158, 217)
+            )
+            $g.FillEllipse($bgBrush, $rect)
+            $bgBrush.Dispose()
+
+            $pt = { param([float]$x, [float]$y) New-Object Drawing.PointF(($x * $s), ($y * $s)) }
+            $brWhite = New-Object Drawing.SolidBrush([Drawing.Color]::White)
+            $brFold  = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(200, 218, 234))
+            $brDeep  = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(169, 201, 221))
+            try {
+                [Drawing.PointF[]]$leftWing  = @((& $pt 4.4 11.8), (& $pt 18.6 6.4), (& $pt 9.3 13.4))
+                [Drawing.PointF[]]$crease    = @((& $pt 9.3 13.4), (& $pt 18.6 6.4), (& $pt 11.1 14.5), (& $pt 10.2 17.4))
+                [Drawing.PointF[]]$tailShade = @((& $pt 11.1 14.5), (& $pt 12.8 15.8), (& $pt 10.2 17.4))
+                [Drawing.PointF[]]$rightWing = @((& $pt 18.6 6.4), (& $pt 16.0 18.1), (& $pt 11.1 14.5))
+                $g.FillPolygon($brFold, $crease)
+                $g.FillPolygon($brDeep, $tailShade)
+                $g.FillPolygon($brWhite, $leftWing)
+                $g.FillPolygon($brWhite, $rightWing)
+            } finally {
+                $brWhite.Dispose(); $brFold.Dispose(); $brDeep.Dispose()
+            }
+        } finally {
+            $g.Dispose()
+        }
+        return $bmp
+    } catch { return $null }
+}
+
+$script:tgIconBmp = New-TelegramBadgeBitmap 18
+
 function New-Page([string]$key, [string]$iconGlyph, [string]$navTitle, [string]$title, [string]$subtitle) {
     $page = New-Object Windows.Forms.Panel
     $page.Dock = 'Fill'; $page.BackColor = $C_Bg; $page.Visible = $false
@@ -504,9 +561,17 @@ function New-Page([string]$key, [string]$iconGlyph, [string]$navTitle, [string]$
     $ind.Location = New-Object Drawing.Point(0, 5); $ind.Size = New-Object Drawing.Size(3, 21); $ind.BackColor = $C_Accent; $ind.Visible = $false
 
     $nb = New-Object Windows.Forms.Button
-    $nb.Text = "$iconGlyph  $navTitle"; $nb.Font = $F_Base; $nb.ForeColor = $C_Text; $nb.BackColor = $C_Side
+    $nb.Font = $F_Base; $nb.ForeColor = $C_Text; $nb.BackColor = $C_Side
     $nb.FlatStyle = 'Flat'; $nb.FlatAppearance.BorderSize = 0; $nb.FlatAppearance.MouseOverBackColor = $C_SideHov
     $nb.TextAlign = 'MiddleLeft'; $nb.Padding = New-Object Windows.Forms.Padding(12, 0, 6, 0)
+    if ($key -eq 'telegram' -and $script:tgIconBmp) {
+        $nb.Image = $script:tgIconBmp
+        $nb.ImageAlign = 'MiddleLeft'
+        $nb.TextImageRelation = 'ImageBeforeText'
+        $nb.Text = "  $navTitle"
+    } else {
+        $nb.Text = "$iconGlyph  $navTitle"
+    }
     $nb.Location = New-Object Drawing.Point(0, 0); $nb.Size = New-Object Drawing.Size(210, 31)
     $nb.Cursor = [Windows.Forms.Cursors]::Hand
     $kLocal = $key
@@ -606,63 +671,79 @@ $cNowLog.Controls.Add($tbLog); $tbLog.BringToFront()
 
 $pNow.Controls.Add($cNowLog); $pNow.Controls.Add($spNow1); $pNow.Controls.Add($cNowStat); $pNow.Controls.Add($spNow2); $pNow.Controls.Add($cNowAct)
 
-function Ago($iso) { if (-not $iso) { return '' }; $d = (Get-Date) - [datetime]$iso; '{0} ч {1:D2} мин' -f [int][Math]::Floor($d.TotalHours), $d.Minutes }
+function Ago($iso) {
+    if (-not $iso) { return '' }
+    try { $d = (Get-Date) - [datetime]$iso; return ('{0} ч {1:D2} мин' -f [int][Math]::Floor($d.TotalHours), $d.Minutes) } catch { return '' }
+}
 function Get-LogTail([int]$n = 22) {
-    $lines = foreach ($lf in 'Backup-VMs.log', 'Backup-Docker.log') {
-        $p = Join-Path $Dir $lf
-        if (Test-Path -LiteralPath $p) { Get-Content -LiteralPath $p -Tail 60 -Encoding utf8 | Where-Object { $_ -match '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d' -and $_ -notmatch 'robocopy ' } }
-    }
-    ($lines | Sort-Object | Select-Object -Last $n | ForEach-Object { $_.Substring(11) }) -join "`r`n"
+    try {
+        $lines = foreach ($lf in 'Backup-VMs.log', 'Backup-Docker.log') {
+            $p = Join-Path $Dir $lf
+            if (Test-Path -LiteralPath $p) { Get-Content -LiteralPath $p -Tail 60 -Encoding utf8 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d' -and $_ -notmatch 'robocopy ' } }
+        }
+        return (($lines | Sort-Object | Select-Object -Last $n | ForEach-Object { $_.Substring(11) }) -join "`r`n")
+    } catch { return '' }
 }
 function Scroll-LogEnd { if ($tbLog.IsHandleCreated) { $tbLog.SelectionStart = $tbLog.TextLength; $tbLog.SelectionLength = 0; $tbLog.ScrollToCaret() } }
 
 function Refresh-Now {
-    $s = Get-BackupStatus
-    $names = @{ running = '● идёт'; paused = '‖ на паузе'; finished = '✔ завершён'; stopped = '■ остановлен'; interrupted = '! прерван (процесс завершился)' }
-    $log = Get-LogTail
-    if ($tbLog.Text -ne $log) { $tbLog.Text = $log; Scroll-LogEnd }
-    if (-not $s) {
-        $lNow.Text = "Состояние: готов к запуску`nБэкап ещё не запускался с этой версией скриптов."; $lDetail.Text = ''; $lDown.Text = ''; $lEta.Text = $script:idleEstimate; $barNow.Value = 0
-        foreach ($x in $btAll, $btVMs, $btDock, $btOneVM) { if ($x) { $x.Enabled = $true } }; $btPause.Enabled = $false; $btResume.Enabled = $false; $btStop.Enabled = $false
-        return
-    }
-    $active = $s.state -in 'running', 'paused'
-    $q = @($s.queue)
-    $txt = "Состояние: $($names[$s.state])`n"
-    if ($active) {
-        $txt += "Сейчас: $($s.vm)   (шаг $([int]$s.done + 1) из $($q.Count): $($q -join ' → '))`n"
-        $st = @($s.steps)
-        if ($st.Count) {
-            $cs = [int]$s.step
-            $txt += "Этапы:  " + ((0..($st.Count - 1) | ForEach-Object { if ($_ -lt $cs) { "✔ $($st[$_])" } elseif ($_ -eq $cs) { "▶ $($st[$_].ToUpper())" } else { $st[$_] } }) -join '  →  ') + "`n"
-        } else { $txt += "Этап: $($s.phase)`n" }
-        $who = if ($s.vm -eq 'Docker') { 'Контейнеры Docker' } else { "ВМ «$($s.vm)»" }
-        if ($s.down) {
-            $lDown.Text = "■ $who сейчас $(if ($s.vm -eq 'Docker') { 'НЕ РАБОТАЮТ' } else { 'НЕ РАБОТАЕТ' })$(if ($s.downSince) { " — простой $(Ago $s.downSince)" })"; $lDown.ForeColor = $C_Danger
-        } else {
-            $lDown.Text = "● $who $(if ($s.vm -eq 'Docker') { 'работают' } else { 'работает' })"; $lDown.ForeColor = $C_Success
+    try {
+        $s = Get-BackupStatus
+        $names = @{ running = '● идёт'; paused = '‖ на паузе'; finished = '✔ завершён'; stopped = '■ остановлен'; interrupted = '! прерван (процесс завершился)' }
+        $log = Get-LogTail
+        if ($tbLog.Text -ne $log) { $tbLog.Text = $log; Scroll-LogEnd }
+        if (-not $s) {
+            $lNow.Text = "Состояние: готов к запуску`nБэкап ещё не запускался с этой версией скриптов."; $lDetail.Text = ''; $lDown.Text = ''; $lEta.Text = $script:idleEstimate; $barNow.Value = 0
+            foreach ($x in $btAll, $btVMs, $btDock, $btOneVM) { if ($x) { $x.Enabled = $true } }; $btPause.Enabled = $false; $btResume.Enabled = $false; $btStop.Enabled = $false
+            return
         }
-        $txt += "Всего идёт: $(Ago $s.started)$(if ($s.vmStarted) { "    этот шаг: $(Ago $s.vmStarted)" })"
-        $speed = if ([double]$s.speed -gt 1MB) { [double]$s.speed } else { Get-LastSpeed }
-        $cur = [int]$s.done
-        $rest = 0.0; $vmsLeft = 0
-        for ($k = $cur + 1; $k -lt $q.Count; $k++) { $rest += [double]($s.sizes.($q[$k])); if ($q[$k] -ne 'Docker') { $vmsLeft++ } }
-        $curLeft = if ($null -ne $s.leftBytes) { [double]$s.leftBytes } elseif ($cur -ge 0 -and $cur -lt $q.Count) { [double]($s.sizes.($q[$cur])) } else { 0.0 }
-        $sec = ($curLeft + $rest) / $speed + 120 * $vmsLeft
-        $endAt = (Get-Date).AddSeconds($sec)
-        $lEta.Text = "Осталось ~{0} ч {1:D2} мин, окончание ~{2:HH:mm}{3}   ({4:N0} МБ/с)" -f `
-            [int][Math]::Floor($sec / 3600), [int][Math]::Floor(($sec % 3600) / 60), $endAt, $(if ($endAt.Date -ne (Get-Date).Date) { $endAt.ToString(' (dd.MM)') } else { '' }), ($speed / 1MB)
-        $barNow.Value = [Math]::Max(0, [Math]::Min(100, [int]$s.percent))
-        $lDetail.Text = $(if ($s.detail) { "Этот шаг: $([int]$s.percent)%  —  $($s.detail)" } else { '' })
-    } else {
-        $txt += "Начат: $(([datetime]$s.started).ToString('dd.MM HH:mm'))$(if ($s.finished) { "    закончен: $(([datetime]$s.finished).ToString('dd.MM HH:mm'))" })`nОчередь: $($q -join ', ')"
-        $barNow.Value = $(if ($s.state -eq 'finished') { 100 } else { 0 }); $lDetail.Text = ''; $lDown.Text = ''
-        $lEta.Text = $script:idleEstimate
+        $active = $s.state -in 'running', 'paused'
+        $q = @($s.queue | Where-Object { $_ })
+        $stateTitle = if ($s.state -and $names.ContainsKey([string]$s.state)) { $names[[string]$s.state] } else { [string]$s.state }
+        $txt = "Состояние: $stateTitle`n"
+        if ($active) {
+            $txt += "Сейчас: $($s.vm)   (шаг $([int]$s.done + 1) из $($q.Count): $($q -join ' → '))`n"
+            $st = @($s.steps | Where-Object { $_ })
+            if ($st.Count) {
+                $cs = [int]$s.step
+                $txt += "Этапы:  " + ((0..($st.Count - 1) | ForEach-Object { if ($_ -lt $cs) { "✔ $($st[$_])" } elseif ($_ -eq $cs) { "▶ $($st[$_].ToUpper())" } else { $st[$_] } }) -join '  →  ') + "`n"
+            } else { $txt += "Этап: $($s.phase)`n" }
+            $who = if ($s.vm -eq 'Docker') { 'Контейнеры Docker' } else { "ВМ «$($s.vm)»" }
+            if ($s.down) {
+                $lDown.Text = "■ $who сейчас $(if ($s.vm -eq 'Docker') { 'НЕ РАБОТАЮТ' } else { 'НЕ РАБОТАЕТ' })$(if ($s.downSince) { " — простой $(Ago $s.downSince)" })"; $lDown.ForeColor = $C_Danger
+            } else {
+                $lDown.Text = "● $who $(if ($s.vm -eq 'Docker') { 'работают' } else { 'работает' })"; $lDown.ForeColor = $C_Success
+            }
+            $txt += "Всего идёт: $(Ago $s.started)$(if ($s.vmStarted) { "    этот шаг: $(Ago $s.vmStarted)" })"
+            $speed = if ([double]$s.speed -gt 1MB) { [double]$s.speed } else { Get-LastSpeed }
+            $cur = [int]$s.done
+            $rest = 0.0; $vmsLeft = 0
+            for ($k = $cur + 1; $k -lt $q.Count; $k++) {
+                if ($s.sizes) { try { $rest += [double]($s.sizes.($q[$k])) } catch {} }
+                if ($q[$k] -ne 'Docker') { $vmsLeft++ }
+            }
+            $curLeft = if ($null -ne $s.leftBytes) { [double]$s.leftBytes } elseif ($s.sizes -and $cur -ge 0 -and $cur -lt $q.Count) { try { [double]($s.sizes.($q[$cur])) } catch { 0.0 } } else { 0.0 }
+            $sec = ($curLeft + $rest) / [Math]::Max(1.0, $speed) + 120 * $vmsLeft
+            $endAt = (Get-Date).AddSeconds($sec)
+            $lEta.Text = "Осталось ~{0} ч {1:D2} мин, окончание ~{2:HH:mm}{3}   ({4:N0} МБ/с)" -f `
+                [int][Math]::Floor($sec / 3600), [int][Math]::Floor(($sec % 3600) / 60), $endAt, $(if ($endAt.Date -ne (Get-Date).Date) { $endAt.ToString(' (dd.MM)') } else { '' }), ($speed / 1MB)
+            $barNow.Value = [Math]::Max(0, [Math]::Min(100, [int]$s.percent))
+            $lDetail.Text = $(if ($s.detail) { "Этот шаг: $([int]$s.percent)%  —  $($s.detail)" } else { '' })
+        } else {
+            $stStr = try { if ($s.started) { ([datetime]$s.started).ToString('dd.MM HH:mm') } else { '—' } } catch { [string]$s.started }
+            $fnStr = try { if ($s.finished) { "    закончен: $(([datetime]$s.finished).ToString('dd.MM HH:mm'))" } else { '' } } catch { '' }
+            $txt += "Начат: $stStr$fnStr`nОчередь: $($q -join ', ')"
+            $barNow.Value = $(if ($s.state -eq 'finished') { 100 } else { 0 }); $lDetail.Text = ''; $lDown.Text = ''
+            $lEta.Text = $script:idleEstimate
+        }
+        $cmd = Get-BackupCommand; if ($cmd -and $active) { $txt += "`n→ ожидает выполнения команда: $cmd" }
+        $lNow.Text = $txt
+        foreach ($x in $btAll, $btVMs, $btDock, $btOneVM) { if ($x) { $x.Enabled = -not $active } }
+        $btPause.Enabled = $s.state -eq 'running'; $btResume.Enabled = $s.state -eq 'paused'; $btStop.Enabled = $active
+    } catch {
+        $lNow.Text = "Не удалось прочитать backup-status.json: $($_.Exception.Message)"
+        foreach ($x in $btAll, $btVMs, $btDock, $btOneVM) { if ($x) { $x.Enabled = $true } }
     }
-    $cmd = Get-BackupCommand; if ($cmd -and $active) { $txt += "`n→ ожидает выполнения команда: $cmd" }
-    $lNow.Text = $txt
-    foreach ($x in $btAll, $btVMs, $btDock, $btOneVM) { if ($x) { $x.Enabled = -not $active } }
-    $btPause.Enabled = $s.state -eq 'running'; $btResume.Enabled = $s.state -eq 'paused'; $btStop.Enabled = $active
 }
 
 # --- 1б. Восстановление и проверка целостности ---
@@ -1349,7 +1430,7 @@ function Refresh-ServiceView {
             $lSvcStat.Text = ($lines -join "`n")
             $lSvcStat.ForeColor = if ($st.status -eq 'Running') { $C_Success } else { $C_Warn }
         } else {
-            $exeTxt = if ($st.exePath) { "Бинарник найден: $($st.exePath)" } else { 'BackupManagerService.exe будет собран автоматически при установке.' }
+            $exeTxt = if ($st.exePath) { "Исполняемый файл найден: $($st.exePath)" } else { 'BackupManager.exe будет собран автоматически при установке службы.' }
             $lSvcStat.Text = "⚪ Служба BackupManagerService ещё не установлена.`n$exeTxt"
             $lSvcStat.ForeColor = $C_Muted
         }
@@ -1836,12 +1917,16 @@ $lv = New-Object Windows.Forms.ListView; $lv.View = 'Details'; $lv.FullRowSelect
 [void]$lv.Columns.Add('ВМ', 170); [void]$lv.Columns.Add('Путь бэкапа на NAS', 410); [void]$lv.Columns.Add('Дата удаления', 130)
 function Fill-Retired {
     $lv.Items.Clear()
-    foreach ($r in (Get-Retired)) {
-        $it = New-Object Windows.Forms.ListViewItem($r.name)
-        [void]$it.SubItems.Add($r.path)
-        [void]$it.SubItems.Add(([datetime]$r.retiredAt).AddDays($script:RetireDays).ToString('dd.MM.yyyy'))
-        $it.Tag = $r.path; [void]$lv.Items.Add($it)
-    }
+    try {
+        foreach ($r in (Get-Retired)) {
+            if (-not $r) { continue }
+            $it = New-Object Windows.Forms.ListViewItem([string]$r.name)
+            [void]$it.SubItems.Add([string]$r.path)
+            $dtStr = try { ([datetime]$r.retiredAt).AddDays($script:RetireDays).ToString('dd.MM.yyyy') } catch { [string]$r.retiredAt }
+            [void]$it.SubItems.Add($dtStr)
+            $it.Tag = $r.path; [void]$lv.Items.Add($it)
+        }
+    } catch {}
 }
 Fill-Retired
 $pRetBar = New-Object Windows.Forms.FlowLayoutPanel; $pRetBar.Dock = 'Bottom'; $pRetBar.Height = 40; $pRetBar.BackColor = $C_Card; $pRetBar.Padding = New-Object Windows.Forms.Padding(0, 6, 0, 0)
@@ -2356,6 +2441,7 @@ $form.Add_FormClosed({
     if ($script:restProc) { try { $script:restProc.Dispose() } catch {} }
     if ($script:appIcon) { try { $script:appIcon.Dispose() } catch {} }
     if ($script:logoBmp) { try { $script:logoBmp.Dispose() } catch {} }
+    if ($script:tgIconBmp) { try { $script:tgIconBmp.Dispose() } catch {} }
     foreach ($f in $script:managedFonts) { try { $f.Dispose() } catch {} }
 })
 

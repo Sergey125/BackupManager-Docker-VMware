@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace BackupManagerLauncher
 {
@@ -21,6 +22,7 @@ namespace BackupManagerLauncher
 
         public bool ChildExitedEarly { get; private set; }
         public int ChildExitCode { get; private set; }
+        public bool ReadySignaled { get; private set; }
 
         public SplashForm(EventWaitHandle readyEvent, Process childProc)
         {
@@ -29,6 +31,7 @@ namespace BackupManagerLauncher
             _startedUtc = DateTime.UtcNow;
             ChildExitedEarly = false;
             ChildExitCode = 0;
+            ReadySignaled = false;
 
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
@@ -155,7 +158,11 @@ namespace BackupManagerLauncher
             bool done = false;
             try
             {
-                if (_readyEvent != null && _readyEvent.WaitOne(0)) done = true;
+                if (_readyEvent != null && _readyEvent.WaitOne(0))
+                {
+                    ReadySignaled = true;
+                    done = true;
+                }
             }
             catch { }
 
@@ -172,8 +179,14 @@ namespace BackupManagerLauncher
                     }
                     else if (_childProc.MainWindowHandle != IntPtr.Zero)
                     {
-                        // Совместимость со старыми версиями Backup-Settings.ps1, которые не знают про BM_SPLASH_EVENT
-                        done = true;
+                        // Совместимость со старыми версиями Backup-Settings.ps1 (без BM_SPLASH_EVENT),
+                        // но игнорируем временную PS-заставку «Backup Manager — Запуск...»
+                        string title = _childProc.MainWindowTitle ?? "";
+                        if (title.IndexOf("Запуск", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            ReadySignaled = true;
+                            done = true;
+                        }
                     }
                 }
                 catch { done = true; }
@@ -207,6 +220,20 @@ namespace BackupManagerLauncher
         [STAThread]
         private static int Main(string[] args)
         {
+            // Режим службы Windows (единый BackupManager.exe для GUI и службы)
+            if (args != null)
+            {
+                foreach (string a in args)
+                {
+                    if (string.Equals(a, "--service", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(a, "--console", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(a, "--test-config", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return BackupManagerService.BackupManagerSvc.Run(args);
+                    }
+                }
+            }
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -223,11 +250,27 @@ namespace BackupManagerLauncher
             {
                 string exeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
                 DirectoryInfo parentDir = Directory.GetParent(exeDir);
+                string regScripts = "";
+                string regInstall = "";
+                try
+                {
+                    using (RegistryKey rk = Registry.CurrentUser.OpenSubKey(@"Software\BackupManager"))
+                    {
+                        if (rk != null)
+                        {
+                            regScripts = rk.GetValue("ScriptsDir") as string ?? "";
+                            regInstall = rk.GetValue("InstallDir") as string ?? "";
+                        }
+                    }
+                }
+                catch { }
                 string[] candidates = new[]
                 {
                     Path.Combine(exeDir, "Backup-Settings.ps1"),
                     Path.Combine(exeDir, "Scripts", "Backup-Settings.ps1"),
                     parentDir != null ? Path.Combine(parentDir.FullName, "Scripts", "Backup-Settings.ps1") : "",
+                    !string.IsNullOrEmpty(regScripts) ? Path.Combine(regScripts, "Backup-Settings.ps1") : "",
+                    !string.IsNullOrEmpty(regInstall) ? Path.Combine(regInstall, "Scripts", "Backup-Settings.ps1") : "",
                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Scripts", "Backup-Settings.ps1")
                 };
 
@@ -287,11 +330,14 @@ namespace BackupManagerLauncher
                         CreateNoWindow = true,
                         WindowStyle = ProcessWindowStyle.Hidden,
                         RedirectStandardError = true,
-                        StandardErrorEncoding = Encoding.UTF8
+                        RedirectStandardOutput = true,
+                        StandardErrorEncoding = Encoding.UTF8,
+                        StandardOutputEncoding = Encoding.UTF8
                     };
                     psi.EnvironmentVariables["BM_SPLASH_EVENT"] = eventName;
 
                     var errBuf = new StringBuilder();
+                    var outBuf = new StringBuilder();
                     using (Process proc = new Process())
                     {
                         proc.StartInfo = psi;
@@ -305,15 +351,28 @@ namespace BackupManagerLauncher
                                 }
                             }
                         };
+                        proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs ev)
+                        {
+                            if (!string.IsNullOrEmpty(ev.Data))
+                            {
+                                lock (outBuf)
+                                {
+                                    if (outBuf.Length < 2000) outBuf.AppendLine(ev.Data);
+                                }
+                            }
+                        };
                         proc.Start();
                         proc.BeginErrorReadLine();
+                        proc.BeginOutputReadLine();
 
                         bool earlyExit = false;
+                        bool readySig = false;
                         int exitCode = 0;
                         using (var splash = new SplashForm(readyEvent, proc))
                         {
                             Application.Run(splash);
                             earlyExit = splash.ChildExitedEarly;
+                            readySig = splash.ReadySignaled;
                             exitCode = splash.ChildExitCode;
                         }
 
@@ -328,27 +387,59 @@ namespace BackupManagerLauncher
                             return proc.ExitCode;
                         }
 
-                        if (earlyExit && exitCode != 0)
+                        // В PowerShell 5.1 параметр -File часто возвращает ExitCode = 0 даже при необработанном исключении,
+                        // поэтому реагируем на любой ранний выход процесса до появления главного окна!
+                        if (earlyExit && !readySig)
                         {
+                            try { proc.WaitForExit(500); } catch { }
                             string errTxt;
+                            string outTxt;
                             lock (errBuf) { errTxt = errBuf.ToString().Trim(); }
-                            string logPath = Path.Combine(Path.GetDirectoryName(scriptPath), "BackupManager-launcher.log");
+                            lock (outBuf) { outTxt = outBuf.ToString().Trim(); }
+                            string combined = !string.IsNullOrEmpty(errTxt) ? errTxt : outTxt;
+                            string scriptDir = Path.GetDirectoryName(scriptPath);
+                            string logPath = Path.Combine(scriptDir, "BackupManager-launcher.log");
+                            string psErrLog = Path.Combine(scriptDir, "Backup-Settings-error.log");
                             try
                             {
                                 File.AppendAllText(
                                     logPath,
-                                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  ExitCode=" + exitCode + Environment.NewLine + errTxt + Environment.NewLine,
+                                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  Script=" + scriptPath + "  ExitCode=" + exitCode + Environment.NewLine + combined + Environment.NewLine,
                                     new UTF8Encoding(false)
                                 );
                             }
                             catch { }
 
-                            string msg = "Не удалось открыть окно Backup Manager (код " + exitCode + ").";
-                            if (!string.IsNullOrEmpty(errTxt)) msg += "\n\n" + errTxt;
-                            msg += "\n\nЖурнал: " + logPath;
-                            MessageBox.Show(msg, "Backup Manager — Ошибка запуска", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            return exitCode;
+                            // Если Backup-Settings.ps1 уже сам показал MessageBox (и записал свежий error.log), не дублируем окно
+                            bool psAlreadyShowed = false;
+                            try
+                            {
+                                if (exitCode != 0 && File.Exists(psErrLog) && (DateTime.Now - File.GetLastWriteTime(psErrLog)).TotalSeconds < 10)
+                                {
+                                    psAlreadyShowed = true;
+                                }
+                            }
+                            catch { }
+
+                            if (!psAlreadyShowed)
+                            {
+                                string msg = "Не удалось открыть окно Backup Manager (код " + exitCode + ").";
+                                if (!string.IsNullOrEmpty(combined))
+                                {
+                                    msg += "\n\n" + combined;
+                                }
+                                else
+                                {
+                                    msg += "\n\nПроцесс PowerShell завершился до появления главного окна. Если вы обновлялись вручную, запустите BackupManager-Setup.exe для полного обновления всех файлов.";
+                                }
+                                msg += "\n\nСкрипт: " + scriptPath + "\nЖурнал: " + logPath;
+                                MessageBox.Show(msg, "Backup Manager — Ошибка запуска", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            }
+                            return exitCode != 0 ? exitCode : 1;
                         }
+
+                        try { proc.CancelErrorRead(); } catch { }
+                        try { proc.CancelOutputRead(); } catch { }
                     }
                 }
                 return 0;
