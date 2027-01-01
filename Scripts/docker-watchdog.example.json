@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "delayMinutes": 3,
+  "autoRestart": true,
+  "alertOnRestartingLoop": true,
+  "containers": []
+}

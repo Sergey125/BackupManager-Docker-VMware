@@ -1,0 +1,45 @@
+{
+  "nas": "\\\\192.168.1.10\\Backups\\VMs",
+  "storage": {
+    "targetType": "nas",
+    "nasHost": "192.168.1.10",
+    "vmShare": "Backups\\VMs",
+    "dockerShare": "Backups\\Docker",
+    "localVmDest": "",
+    "localDockerDest": "",
+    "vmStage": ""
+  },
+  "preflight": {
+    "checkFreeSpace": true,
+    "minFreeGB": 5,
+    "writeManifest": true,
+    "verifyAfterBackup": false
+  },
+  "schedule": {
+    "taskName": "BackupManager",
+    "days": [ "Friday" ],
+    "time": "01:00",
+    "quietHoursEnabled": false,
+    "quietStart": "23:00",
+    "quietEnd": "08:00",
+    "blockBackupInWindow": false,
+    "blockStart": "09:00",
+    "blockEnd": "22:00"
+  },
+  "encryption": {
+    "enabled": false,
+    "encryptDockerFiles": false,
+    "keyHint": ""
+  },
+  "docker": {
+    "enabled": true,
+    "keepCopies": 3,
+    "files": "C:\\Docker",
+    "excludeDirs": [],
+    "stage": "D:\\BackupStage\\Docker",
+    "dest": "\\\\192.168.1.10\\Backups\\Docker",
+    "keepArchives": [],
+    "volumes": []
+  },
+  "vms": []
+}

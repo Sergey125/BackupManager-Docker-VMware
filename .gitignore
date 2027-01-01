@@ -1,0 +1,41 @@
+# Сборка лаунчера .exe
+dist/
+BackupManager.exe
+Scripts/BackupManager.exe
+
+# Конфигурации с секретами и локальные параметры обновления
+Scripts/telegram.json
+Scripts/nas-credentials.json
+Scripts/backup-encryption.json
+Scripts/update.json
+*.bmbundle
+Scripts/update-state.json
+Scripts/_backups/
+Scripts/_update_cache/
+
+# Журналы и временные файлы
+Scripts/*.log
+Scripts/*.log.old
+Scripts/*.previous
+Scripts/*.tmp
+Scripts/*.bak
+Scripts/Backup-Docker-*-errors.txt
+
+# Состояние во время работы и очереди
+Scripts/vm-requests/
+Scripts/backup-status.json
+Scripts/backup-control.txt
+Scripts/backup-retired.json
+Scripts/backup-speed.txt
+Scripts/watchdog-health.json
+Scripts/watchdog-state.json
+Scripts/watchdog-paused.txt
+Scripts/watchdog-ups-until.txt
+Scripts/ups-config.json
+Scripts/ups-state.json
+Scripts/ups-status.json
+Scripts/docker-watchdog.json
+Scripts/docker-watchdog-state.json
+Scripts/docker-watchdog-health.json
+Scripts/docker-watchdog-paused.txt
+Scripts/docker-restart-after-boot.txt

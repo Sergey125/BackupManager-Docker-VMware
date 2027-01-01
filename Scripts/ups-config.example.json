@@ -1,0 +1,13 @@
+{
+  "enabled": true,
+  "monitorMode": "auto",
+  "minBatteryPercent": 30,
+  "maxOnBatteryMinutes": 5,
+  "notifyOnPowerLoss": true,
+  "stopVMs": true,
+  "stopDocker": true,
+  "shutdownWindows": true,
+  "shutdownDelaySec": 15,
+  "holdWatchdogMinutes": 30,
+  "maxWaitSeconds": 285
+}

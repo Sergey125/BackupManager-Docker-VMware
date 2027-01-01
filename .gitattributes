@@ -1,0 +1,15 @@
+# Сохранять CRLF для скриптов Windows и не ломать UTF-16LE файлы Планировщика/WSH
+* text=auto
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.json text eol=crlf
+*.md text eol=lf
+VERSION text eol=lf
+
+# Файлы в UTF-16LE (BOM FF FE) и графика: храним как binary
+tasks/*.xml binary
+Scripts/Start-VMHelper.vbs binary
+Scripts/Start-VMWatchdog.vbs text eol=crlf
+*.ico binary
+*.png binary

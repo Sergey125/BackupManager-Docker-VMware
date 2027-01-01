@@ -1,0 +1,8 @@
+{
+  "repo": "Sergey125/BackupManager-Docker-VMware",
+  "branch": "main",
+  "token": "",
+  "mode": "auto",
+  "autoCheck": true,
+  "notifyTelegram": false
+}
