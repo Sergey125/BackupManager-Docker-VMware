@@ -2,6 +2,19 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), проект использует [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.1.0] - 2027-01-01
+
+### Исправлено (критический баг Windows PowerShell 5.1)
+- **Watchdog-VMs.ps1, Watchdog-Docker.ps1, VM-Common.ps1, Verify-Backups.ps1, UPS-Monitor.ps1:** исправлена ошибка перезаписи существующих JSON-отчётов (`watchdog-health.json`, `watchdog-state.json`, `docker-watchdog-health.json`, `backup-status.json`, `.backup-manifest.json`, `ups-status.json`) на Windows PowerShell 5.1 — передача `$null` в `[IO.File]::Replace($tmp, $path, $null)` приводилась PowerShell 5.1 к пустой строке `""` и вызывала `ArgumentException`. Заменено на `[NullString]::Value` с безопасным fallback на `[IO.File]::Copy`. Добавлен регрессионный автотест повторной перезаписи в `tests/Test-Updater.ps1`.
+
+### Добавлено
+- **Нативная служба Windows (`BackupManagerService.exe` — запуск при старте ПК до входа в систему):**
+  - Новый C#-сервис `Launcher/BackupManagerService.cs` (собирается автоматически через `Scripts/Build-Exe.ps1` и публикуется в GitHub Release вместе с `BackupManager.exe`).
+  - Безопасная установка от указанного пользователя Windows (`Scripts/Install-Service.ps1`, `Scripts/Service-Common.ps1`): пароль запрашивается нативным `Get-Credential` и передаётся напрямую в Win32 `CreateServiceW`/`ChangeServiceConfigW` (**хранится только в Windows SCM / LSA Secrets**, никогда в файлах или аргументах); автоматически выдаётся право `SeServiceLogonRight` и автоперезапуск службы при сбое.
+  - **Запуск Docker при старте ПК (`Scripts/Service-DockerBoot.ps1`):** поддержка режимов **Docker Desktop** (в профиле указанного пользователя службы) и **Docker CE в WSL2** (с постоянным keep-alive процессом `wsl.exe` для 100% надёжной headless-работы без входа), автоподъём контейнеров с учётом `container:vpn` и отчёт в Telegram.
+  - **Headless / Session 0 поддержка ВМ и ИБП:** в `Start-VMs.ps1` и `VM-Common.ps1` добавлен настраиваемый режим `vmSessionMode` (`auto` / `headless` / `interactive-only`), а `UPS-PreShutdown.ps1` умеет штатно выключать ВМ и Docker напрямую, если `VM-Helper` не запущен (до входа пользователя).
+  - Новый раздел **«⚙ Служба Windows»** в `Scripts/Backup-Settings.ps1` + опциональный помощник автоблокировки экрана `Scripts/Install-AutoLock.ps1` (для связки с Microsoft Sysinternals Autologon).
+
 ## [2.0.0] - 2027-01-01
 
 ### Добавлено

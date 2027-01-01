@@ -69,7 +69,10 @@ if ($MyInvocation.InvocationName -ne '.' -and -not $LibraryOnly) {
         $tmp = "$p.$([guid]::NewGuid()).tmp"
         try {
             [IO.File]::WriteAllText($tmp, ($o | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
-            if (Test-Path -LiteralPath $p) { [IO.File]::Replace($tmp, $p, $null) } else { [IO.File]::Move($tmp, $p) }
+            if (Test-Path -LiteralPath $p) {
+                try { [IO.File]::Replace($tmp, $p, [NullString]::Value) }
+                catch { [IO.File]::Copy($tmp, $p, $true) }
+            } else { [IO.File]::Move($tmp, $p) }
         } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } }
     }
 

@@ -34,8 +34,10 @@ function Write-JsonAtomic([string]$path, $obj) {
     $tmp = "$path.$([guid]::NewGuid()).tmp"
     try {
         [IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $path) { [IO.File]::Replace($tmp, $path, $null) }
-        else { [IO.File]::Move($tmp, $path) }
+        if (Test-Path -LiteralPath $path) {
+            try { [IO.File]::Replace($tmp, $path, [NullString]::Value) }
+            catch { [IO.File]::Copy($tmp, $path, $true) }
+        } else { [IO.File]::Move($tmp, $path) }
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     }

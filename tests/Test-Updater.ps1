@@ -1,9 +1,9 @@
 ﻿$ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot '..\Scripts\Update-BackupManager.ps1'
 
-# Проверка синтаксиса всех 28 скриптов проекта через реальный PowerShell AST
+# Проверка синтаксиса всех 32 скриптов проекта через реальный PowerShell AST
 $allScripts = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '..\Scripts') -Filter '*.ps1' -File | Sort-Object Name)
-if ($allScripts.Count -lt 28) { throw "Expected at least 28 scripts in Scripts\, found $($allScripts.Count)" }
+if ($allScripts.Count -lt 32) { throw "Expected at least 32 scripts in Scripts\, found $($allScripts.Count)" }
 foreach ($sf in $allScripts) {
     $tokens = $null; $errors = $null
     $null = [Management.Automation.Language.Parser]::ParseFile($sf.FullName, [ref]$tokens, [ref]$errors)
@@ -22,11 +22,11 @@ if ((Compare-SemVer '1.1.0-rc1' '1.1.0') -ne -1) { throw 'Compare-SemVer prerele
 'PASS: Compare-SemVer handles major/minor/patch, v-prefix and prerelease'
 
 # 2. Тест защиты пользовательских конфигов и отбора программных файлов
-foreach ($p in @('backup-vms.json', 'autostart-vms.json', 'watchdog-vms.json', 'telegram.json', 'nas-credentials.json', 'backup-encryption.json', 'ups-config.json', 'ups-state.json', 'ups-status.json', 'docker-watchdog.json', 'update.json', 'Backup-VMs.log', 'backup-status.json')) {
+foreach ($p in @('backup-vms.json', 'autostart-vms.json', 'watchdog-vms.json', 'telegram.json', 'nas-credentials.json', 'backup-encryption.json', 'ups-config.json', 'ups-state.json', 'ups-status.json', 'docker-watchdog.json', 'service-config.json', 'service-status.json', 'service-state.json', 'service-docker-state.json', 'update.json', 'Backup-VMs.log', 'backup-status.json')) {
     if (-not (Test-ProtectedUpdateFile $p)) { throw "File must be protected: $p" }
     if (Test-UpdatableScriptFile $p) { throw "Protected file must NOT be updatable: $p" }
 }
-foreach ($u in @('Backup-VMs.ps1', 'Backup-Settings.ps1', 'Update-BackupManager.ps1', 'UPS-Common.ps1', 'UPS-Monitor.ps1', 'Start-UPSMonitor.vbs', 'Start-VMHelper.vbs', 'UPS-PreShutdown.cmd', 'BackupManager.ico', 'version.json', 'update.example.json', 'nas-credentials.example.json', 'ups-config.example.json')) {
+foreach ($u in @('Backup-VMs.ps1', 'Backup-Settings.ps1', 'Update-BackupManager.ps1', 'UPS-Common.ps1', 'UPS-Monitor.ps1', 'Service-Common.ps1', 'Install-Service.ps1', 'Start-UPSMonitor.vbs', 'Start-VMHelper.vbs', 'UPS-PreShutdown.cmd', 'BackupManager.ico', 'version.json', 'update.example.json', 'nas-credentials.example.json', 'ups-config.example.json', 'service-config.example.json')) {
     if (-not (Test-UpdatableScriptFile $u)) { throw "Program file must be updatable: $u" }
 }
 'PASS: Protected user configs (incl. nas-credentials & ups-config) are excluded; program files are included'
@@ -216,6 +216,41 @@ try {
     $dwLoaded = Get-DockerWatchdogConfig $dwDir
     if (-not $dwLoaded.enabled -or $dwLoaded.delayMinutes -ne 4 -or $dwLoaded.containers.Count -ne 2) { throw 'Docker Watchdog config save/load failed' }
     'PASS: Docker Watchdog config saves and loads cleanly'
+
+    # 14. Регрессионный тест PS 5.1: повторная атомарная перезапись существующих JSON-отчётов ([NullString]::Value)
+    $wAstTok = $null; $wAstErr = $null
+    $wAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\Scripts\Watchdog-VMs.ps1'), [ref]$wAstTok, [ref]$wAstErr)
+    $wFn = $wAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Write-JsonAtomic' }, $true)
+    Invoke-Expression $wFn.Extent.Text
+    $repFile = Join-Path $tmp 'watchdog-health.json'
+    Write-JsonAtomic $repFile '{"run":1,"vms":4}'
+    Write-JsonAtomic $repFile '{"run":2,"vms":4}'
+    $repObj = Get-Content -LiteralPath $repFile -Raw -Encoding utf8 | ConvertFrom-Json
+    if ($repObj.run -ne 2) { throw 'Write-JsonAtomic failed to overwrite existing report on PowerShell 5.1!' }
+    # Повторная перезапись .backup-manifest.json поверх существующего
+    $manRes2 = New-BackupManifest $verDir 'vm' 'SampleVM'
+    if (-not $manRes2.ok) { throw 'New-BackupManifest overwrite failed' }
+    'PASS: PS 5.1 atomic JSON overwrite (Write-JsonAtomic & New-BackupManifest) works on existing files'
+
+    # 15. Тест конфигурации службы Windows (Service-Common.ps1) и компиляции Win32 LSA/SCM helper
+    . (Join-Path $PSScriptRoot '..\Scripts\Service-Common.ps1')
+    $svcDir = Join-Path $tmp 'svc'
+    New-Item -ItemType Directory -Force $svcDir | Out-Null
+    $svcSample = [pscustomobject]@{
+        runAsMode = 'user'; runAsUser = 'PC\Admin'; startType = 'delayed'; bootDelaySec = 20
+        dockerMode = 'wsl-docker'; dockerDesktopPath = ''; wslDistro = 'Ubuntu'; dockerStartTimeoutSec = 180
+        autoStartContainers = @('vpn', 'app'); sendDockerBootReport = $true; autostartVMs = $true
+        vmSessionMode = 'headless'; runUpsMonitor = $true; runVmWatchdog = $true; runDockerWatchdog = $true; runScheduledBackup = $true
+    }
+    Save-ServiceConfig $svcSample $svcDir
+    Save-ServiceConfig $svcSample $svcDir
+    $svcLoaded = Get-ServiceConfig $svcDir
+    if ($svcLoaded.runAsUser -ne 'PC\Admin' -or $svcLoaded.dockerMode -ne 'wsl-docker' -or $svcLoaded.wslDistro -ne 'Ubuntu' -or $svcLoaded.vmSessionMode -ne 'headless' -or $svcLoaded.autoStartContainers.Count -ne 2) {
+        throw 'Service config save/load failed'
+    }
+    Ensure-ServiceWin32Helper
+    if (-not ('BMWinSvc.Native' -as [type])) { throw 'BMWinSvc.Native Win32 helper failed to compile' }
+    'PASS: Windows Service config & Win32 LSA/SCM helper compile and work cleanly'
 } finally {
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }

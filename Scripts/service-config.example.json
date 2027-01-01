@@ -1,0 +1,18 @@
+{
+  "runAsMode": "user",
+  "runAsUser": "",
+  "startType": "delayed",
+  "bootDelaySec": 15,
+  "dockerMode": "docker-desktop",
+  "dockerDesktopPath": "",
+  "wslDistro": "",
+  "dockerStartTimeoutSec": 240,
+  "autoStartContainers": [],
+  "sendDockerBootReport": true,
+  "autostartVMs": true,
+  "vmSessionMode": "auto",
+  "runUpsMonitor": true,
+  "runVmWatchdog": true,
+  "runDockerWatchdog": true,
+  "runScheduledBackup": true
+}

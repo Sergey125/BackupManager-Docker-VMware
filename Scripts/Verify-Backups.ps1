@@ -92,8 +92,10 @@ function New-BackupManifest([string]$TargetDir, [string]$Kind = 'vm', [string]$N
     $tmp = "$outPath.$([guid]::NewGuid()).tmp"
     try {
         [IO.File]::WriteAllText($tmp, ($manifest | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $outPath) { [IO.File]::Replace($tmp, $outPath, $null) }
-        else { [IO.File]::Move($tmp, $outPath) }
+        if (Test-Path -LiteralPath $outPath) {
+            try { [IO.File]::Replace($tmp, $outPath, [NullString]::Value) }
+            catch { [IO.File]::Copy($tmp, $outPath, $true) }
+        } else { [IO.File]::Move($tmp, $outPath) }
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     }

@@ -49,16 +49,30 @@ function Test-Session0 { (Get-Process -Id $PID).SessionId -eq 0 }
 # Работает ли помощник (VM-Helper.ps1) в сеансе пользователя
 function Test-VMHelperRunning { [bool](Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*VM-Helper.ps1*' }) }
 
+function Get-VmSessionMode([string]$dir = $PSScriptRoot) {
+    $p = Join-Path $dir 'service-config.json'
+    if (Test-Path -LiteralPath $p) {
+        try {
+            $m = (Get-Content -LiteralPath $p -Raw -Encoding utf8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).vmSessionMode
+            if ($m -in 'auto', 'headless', 'interactive-only') { return [string]$m }
+        } catch {}
+    }
+    return 'auto'
+}
+
 function Start-VMRobust([string]$vmx, [int]$waitSec = 300) {
-    if (-not (Test-Session0)) {
+    $sessMode = Get-VmSessionMode $PSScriptRoot
+    $helperUp = Test-VMHelperRunning
+    $canDirect = (-not (Test-Session0)) -or ($sessMode -eq 'headless') -or ($sessMode -eq 'auto' -and -not $helperUp)
+    if ($canDirect) {
         & $script:vmrun -T ws start $vmx nogui 2>&1 | Out-Null
         for ($i = 0; $i -lt 3; $i++) { Start-Sleep -Seconds 5; if (Test-VMRunning $vmx) { return $true } }
     }
 
     # не поднялась — просим помощника в сеансе пользователя
-    if (-not (Test-VMHelperRunning)) {
+    if (-not $helperUp) {
         $n = [IO.Path]::GetFileNameWithoutExtension($vmx)
-        $warn = "🔴 <b>$(Escape-TelegramHtml $env:COMPUTERNAME)</b>: помощник ВМ (VM-Helper) НЕ запущен — ВМ «$(Escape-TelegramHtml $n)» не может запуститься сама.`nЗапустите: двойной щелчок по $(Escape-TelegramHtml (Join-Path $PSScriptRoot 'Start-VMHelper.vbs')) (или войдите в систему заново)"
+        $warn = "🔴 <b>$(Escape-TelegramHtml $env:COMPUTERNAME)</b>: помощник ВМ (VM-Helper) НЕ запущен — ВМ «$(Escape-TelegramHtml $n)» не смогла запуститься.`nЗапустите: $(Escape-TelegramHtml (Join-Path $PSScriptRoot 'Start-VMHelper.vbs')) (или включите режим Headless в разделе «Служба Windows»)"
         if (Get-Command Send-Telegram -ErrorAction SilentlyContinue) { Send-Telegram $warn | Out-Null }
     }
     New-Item -ItemType Directory -Force $script:vmReqDir | Out-Null
@@ -415,10 +429,14 @@ function Set-BackupStatus([hashtable]$s) {
     try {
         $tmp = "$($script:StatusPath).$PID.tmp"
         [IO.File]::WriteAllText($tmp, ([pscustomobject]$s | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $script:StatusPath) { [IO.File]::Replace($tmp, $script:StatusPath, $null) }
-        else { [IO.File]::Move($tmp, $script:StatusPath) }
+        if (Test-Path -LiteralPath $script:StatusPath) {
+            try { [IO.File]::Replace($tmp, $script:StatusPath, [NullString]::Value) }
+            catch { [IO.File]::Copy($tmp, $script:StatusPath, $true) }
+        } else { [IO.File]::Move($tmp, $script:StatusPath) }
     } catch {
         try { [IO.File]::WriteAllText($script:StatusPath, ([pscustomobject]$s | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false)) } catch {}
+    } finally {
+        if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     }
 }
 function Get-BackupStatus {

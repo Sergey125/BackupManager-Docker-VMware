@@ -39,3 +39,7 @@ Scripts/docker-watchdog-state.json
 Scripts/docker-watchdog-health.json
 Scripts/docker-watchdog-paused.txt
 Scripts/docker-restart-after-boot.txt
+Scripts/service-config.json
+Scripts/service-status.json
+Scripts/service-state.json
+Scripts/service-docker-state.json

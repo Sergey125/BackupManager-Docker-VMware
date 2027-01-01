@@ -40,22 +40,27 @@ $vms = @((Get-Content (Join-Path $PSScriptRoot 'autostart-vms.json') -Raw -Encod
          Where-Object { $_.enabled } | ForEach-Object { $_.vmx })
 
 Write-Log '--- старт ---'
+if (-not $vms.Count) { Write-Log 'нет включённых ВМ в autostart-vms.json — выход'; exit 0 }
 $running = & $vmrun list 2>$null
+$sessMode = Get-VmSessionMode $PSScriptRoot
+$helperUp = Test-VMHelperRunning
+$useHelperOnly = (Test-Session0) -and (($sessMode -eq 'interactive-only') -or ($sessMode -eq 'auto' -and $helperUp))
+Write-Log "режим сеанса ВМ: $sessMode; Session0=$(Test-Session0); VM-Helper=$helperUp; делегировать помощнику=$useHelperOnly"
 
 $pending = @()
 foreach ($vmx in $vms) {
     if (-not (Test-Path -LiteralPath $vmx)) { Write-Log "НЕ НАЙДЕН: $vmx"; continue }
     if ($running -contains $vmx) { Write-Log "уже запущена: $vmx"; continue }
-    if (Test-Session0) { $pending += $vmx; continue }   # при старте ПК: запустит VM-Helper в сеансе пользователя (после автовхода)
+    if ($useHelperOnly) { $pending += $vmx; continue }
     $out = & $vmrun -T ws start $vmx nogui 2>&1
-    Write-Log "start $vmx -> код $LASTEXITCODE $out"
-    $pending += $vmx
+    Write-Log "start (прямой) $vmx -> код $LASTEXITCODE $out"
+    if ($LASTEXITCODE -ne 0 -or -not (Test-VMRunning $vmx)) { $pending += $vmx }
     Start-Sleep -Seconds 10
 }
 
-# Что не запущено напрямую (при старте ПК — все ВМ) — запускает VM-Helper в сеансе пользователя после автовхода. Ждём до 10 минут.
+# Что не запущено напрямую — передаём VM-Helper (если режим interactive-only или помощник работает)
 $pending = @($pending | Where-Object { -not (Test-VMRunning $_) })
-if ($pending) {
+if ($pending -and ($useHelperOnly -or $helperUp)) {
     New-Item -ItemType Directory -Force $script:vmReqDir | Out-Null
     foreach ($vmx in $pending) {
         $reqPath = Join-Path $script:vmReqDir ("{0}.req" -f [guid]::NewGuid())

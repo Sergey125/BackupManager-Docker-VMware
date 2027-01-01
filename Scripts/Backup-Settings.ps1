@@ -47,6 +47,9 @@ if ($hasPortable) { . $portScript -LibraryOnly }
 $dwScript    = Join-Path $Dir 'Watchdog-Docker.ps1'
 $hasDw       = Test-Path -LiteralPath $dwScript
 if ($hasDw) { . $dwScript -LibraryOnly }
+$svcCommon   = Join-Path $Dir 'Service-Common.ps1'
+$hasSvc      = Test-Path -LiteralPath $svcCommon
+if ($hasSvc) { . $svcCommon }
 $restoreScript = Join-Path $Dir 'Restore-Backup.ps1'
 $verifyScript  = Join-Path $Dir 'Verify-Backups.ps1'
 $updScript  = Join-Path $Dir 'Update-BackupManager.ps1'
@@ -413,6 +416,7 @@ function Select-Page([string]$key) {
     elseif ($key -eq 'ups' -and -not $script:upsScanned) { Refresh-UpsHardware }
     elseif ($key -eq 'sched') { Refresh-ScheduleSummary }
     elseif ($key -eq 'dwatch') { Refresh-DockerWatchdogStatus }
+    elseif ($key -eq 'service') { Refresh-ServiceView }
 }
 
 # ==============================================================================
@@ -1092,6 +1096,178 @@ function Refresh-DockerWatchdogStatus {
 # РАЗДЕЛ 2: ИНФРАСТРУКТУРА
 # ==============================================================================
 Add-NavSection 'Инфраструктура'
+
+# --- 5в. Служба Windows (автозапуск при старте ПК до входа в систему) ---
+$pSvc = New-Page 'service' '⚙' 'Служба Windows' 'Служба Windows (автозапуск до входа в систему)' 'Запускает Backup Manager, Docker и ВМ при включении ПК. Пароль указанной учётной записи хранится только в Windows SCM (LSA Secrets).'
+$svcInit = if ($hasSvc) { Get-ServiceConfig $Dir } else {
+    [pscustomobject]@{ runAsMode = 'user'; runAsUser = ''; startType = 'delayed'; bootDelaySec = 15; dockerMode = 'docker-desktop'; dockerDesktopPath = ''; wslDistro = ''; dockerStartTimeoutSec = 240; autoStartContainers = @(); sendDockerBootReport = $true; autostartVMs = $true; vmSessionMode = 'auto'; runUpsMonitor = $true; runVmWatchdog = $true; runDockerWatchdog = $true; runScheduledBackup = $true }
+}
+$curWinUser = try { [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { "$env:USERDOMAIN\$env:USERNAME" }
+$scSvc = New-Object Windows.Forms.Panel; $scSvc.Dock = 'Fill'; $scSvc.AutoScroll = $true; $scSvc.BackColor = $C_Bg; Enable-DoubleBuffer $scSvc
+
+$cSvcStat = New-Card 'Состояние службы BackupManagerService' 0 0 760 148 ''
+$lSvcStat = New-Object Windows.Forms.Label; $lSvcStat.Location = New-Object Drawing.Point(16, 38); $lSvcStat.Size = New-Object Drawing.Size(724, 54); $lSvcStat.Font = $F_Base; $lSvcStat.ForeColor = $C_Muted
+$lSvcStat.Text = 'Откройте этот раздел или нажмите «Обновить», чтобы проверить статус службы Windows.'
+$btSvcInst  = New-FlatButton 'Установить / обновить службу' 'primary'   215 30 $null; $btSvcInst.Location  = New-Object Drawing.Point(16, 102)
+$btSvcStart = New-FlatButton '▶ Запустить'                  'success'   106 30 $null; $btSvcStart.Location = New-Object Drawing.Point(238, 102)
+$btSvcStop  = New-FlatButton '⏹ Остановить'                 'secondary' 112 30 $null; $btSvcStop.Location  = New-Object Drawing.Point(350, 102)
+$btSvcUnin  = New-FlatButton 'Удалить'                      'danger'     82 30 $null; $btSvcUnin.Location  = New-Object Drawing.Point(468, 102)
+$btSvcRefr  = New-FlatButton 'Обновить'                     'secondary'  84 30 $null; $btSvcRefr.Location  = New-Object Drawing.Point(556, 102)
+$btSvcRec   = New-FlatButton '★ Реком.'                     'secondary'  86 30 $null; $btSvcRec.Location   = New-Object Drawing.Point(646, 102)
+foreach ($c in @($lSvcStat, $btSvcInst, $btSvcStart, $btSvcStop, $btSvcUnin, $btSvcRefr, $btSvcRec)) { $cSvcStat.Controls.Add($c) }
+
+$cSvcAcct = New-Card 'Учётная запись службы и тип запуска (безопасно через Windows LSA)' 0 160 760 156 ''
+$rbSvcUser = New-Object Windows.Forms.RadioButton; $rbSvcUser.Text = 'От указанного пользователя Windows (рекомендуется для Docker, DPAPI и ВМ)'; $rbSvcUser.Font = $F_Bold; $rbSvcUser.Location = New-Object Drawing.Point(16, 38); $rbSvcUser.AutoSize = $true; $rbSvcUser.Checked = ($svcInit.runAsMode -ne 'localsystem')
+$rbSvcSys  = New-Object Windows.Forms.RadioButton; $rbSvcSys.Text = 'LocalSystem (без пароля — только ИБП и ВМ)'; $rbSvcSys.Location = New-Object Drawing.Point(16, 62); $rbSvcSys.AutoSize = $true; $rbSvcSys.Checked = ($svcInit.runAsMode -eq 'localsystem')
+
+$lSvcUsr  = New-Object Windows.Forms.Label; $lSvcUsr.Text = 'Пользователь:'; $lSvcUsr.Location = New-Object Drawing.Point(16, 92); $lSvcUsr.Size = New-Object Drawing.Size(102, 22)
+$tbSvcUsr = New-Object Windows.Forms.TextBox; $tbSvcUsr.Location = New-Object Drawing.Point(122, 89); $tbSvcUsr.Size = New-Object Drawing.Size(210, 24); $tbSvcUsr.Text = $(if ($svcInit.runAsUser) { [string]$svcInit.runAsUser } else { $curWinUser })
+$lSvcSt   = New-Object Windows.Forms.Label; $lSvcSt.Text = 'Запуск:'; $lSvcSt.Location = New-Object Drawing.Point(344, 92); $lSvcSt.Size = New-Object Drawing.Size(55, 22)
+$cbSvcSt  = New-Object Windows.Forms.ComboBox; $cbSvcSt.DropDownStyle = 'DropDownList'; $cbSvcSt.Location = New-Object Drawing.Point(402, 89); $cbSvcSt.Size = New-Object Drawing.Size(172, 24)
+$svcStartMap = @('delayed', 'auto', 'manual')
+[void]$cbSvcSt.Items.Add('Авто (отложенный, рек.)'); [void]$cbSvcSt.Items.Add('Авто (сразу)'); [void]$cbSvcSt.Items.Add('Вручную')
+$cbSvcSt.SelectedIndex = [Math]::Max(0, [Array]::IndexOf($svcStartMap, [string]$svcInit.startType))
+$lSvcDel   = New-Object Windows.Forms.Label; $lSvcDel.Text = 'Пауза (с):'; $lSvcDel.Location = New-Object Drawing.Point(584, 92); $lSvcDel.Size = New-Object Drawing.Size(68, 22)
+$numSvcDel = New-Object Windows.Forms.NumericUpDown; $numSvcDel.Location = New-Object Drawing.Point(656, 89); $numSvcDel.Width = 60; $numSvcDel.Minimum = 0; $numSvcDel.Maximum = 300; $numSvcDel.Value = [int]$svcInit.bootDelaySec
+$lSvcSec   = New-Object Windows.Forms.Label; $lSvcSec.Location = New-Object Drawing.Point(16, 122); $lSvcSec.Size = New-Object Drawing.Size(724, 24); $lSvcSec.Font = $F_Small; $lSvcSec.ForeColor = $C_Accent
+$lSvcSec.Text = '🔐 Пароль вводится в окне Windows при установке службы и хранится только в Windows SCM (LSA Secrets) — никогда в JSON или логах.'
+foreach ($c in @($rbSvcUser, $rbSvcSys, $lSvcUsr, $tbSvcUsr, $lSvcSt, $cbSvcSt, $lSvcDel, $numSvcDel, $lSvcSec)) { $cSvcAcct.Controls.Add($c) }
+
+$cSvcDock = New-Card 'Запуск Docker и ВМ при старте ПК (без входа в систему)' 0 328 760 232 ''
+$lSvcDkM  = New-Object Windows.Forms.Label; $lSvcDkM.Text = 'Режим Docker:'; $lSvcDkM.Location = New-Object Drawing.Point(16, 42); $lSvcDkM.Size = New-Object Drawing.Size(118, 22)
+$cbSvcDkM = New-Object Windows.Forms.ComboBox; $cbSvcDkM.DropDownStyle = 'DropDownList'; $cbSvcDkM.Location = New-Object Drawing.Point(138, 39); $cbSvcDkM.Size = New-Object Drawing.Size(410, 24)
+$svcDkMap = @('docker-desktop', 'wsl-docker', 'off')
+[void]$cbSvcDkM.Items.Add('Docker Desktop (от указанного пользователя службы)')
+[void]$cbSvcDkM.Items.Add('Docker CE в WSL2 (100% надёжный headless без входа)')
+[void]$cbSvcDkM.Items.Add('Не запускать Docker из службы')
+$cbSvcDkM.SelectedIndex = [Math]::Max(0, [Array]::IndexOf($svcDkMap, [string]$svcInit.dockerMode))
+$lSvcTo   = New-Object Windows.Forms.Label; $lSvcTo.Text = 'Таймаут (с):'; $lSvcTo.Location = New-Object Drawing.Point(560, 42); $lSvcTo.Size = New-Object Drawing.Size(82, 22)
+$numSvcTo = New-Object Windows.Forms.NumericUpDown; $numSvcTo.Location = New-Object Drawing.Point(646, 39); $numSvcTo.Width = 70; $numSvcTo.Minimum = 30; $numSvcTo.Maximum = 600; $numSvcTo.Value = [int]$svcInit.dockerStartTimeoutSec
+
+$lSvcWsl  = New-Object Windows.Forms.Label; $lSvcWsl.Text = 'Дистр. WSL2:'; $lSvcWsl.Location = New-Object Drawing.Point(16, 72); $lSvcWsl.Size = New-Object Drawing.Size(118, 22)
+$cbSvcWsl = New-Object Windows.Forms.ComboBox; $cbSvcWsl.DropDownStyle = 'DropDown'; $cbSvcWsl.Location = New-Object Drawing.Point(138, 69); $cbSvcWsl.Size = New-Object Drawing.Size(200, 24); $cbSvcWsl.Text = [string]$svcInit.wslDistro
+if ($hasSvc) { foreach ($wd in @(Get-InstalledWslDistros)) { [void]$cbSvcWsl.Items.Add($wd) } }
+$lSvcCnt  = New-Object Windows.Forms.Label; $lSvcCnt.Text = 'Контейнеры (опц.):'; $lSvcCnt.Location = New-Object Drawing.Point(350, 72); $lSvcCnt.Size = New-Object Drawing.Size(128, 22)
+$tbSvcCnt = New-Object Windows.Forms.TextBox; $tbSvcCnt.Location = New-Object Drawing.Point(482, 69); $tbSvcCnt.Size = New-Object Drawing.Size(234, 24); $tbSvcCnt.Text = (@($svcInit.autoStartContainers) -join ', ')
+
+$lSvcVmM  = New-Object Windows.Forms.Label; $lSvcVmM.Text = 'Режим ВМ (Session 0):'; $lSvcVmM.Location = New-Object Drawing.Point(16, 104); $lSvcVmM.Size = New-Object Drawing.Size(145, 22)
+$cbSvcVmM = New-Object Windows.Forms.ComboBox; $cbSvcVmM.DropDownStyle = 'DropDownList'; $cbSvcVmM.Location = New-Object Drawing.Point(166, 101); $cbSvcVmM.Size = New-Object Drawing.Size(550, 24)
+$svcVmMap = @('auto', 'headless', 'interactive-only')
+[void]$cbSvcVmM.Items.Add('Авто — через VM-Helper если вошли, либо напрямую в Session 0 без входа (рекомендуется)')
+[void]$cbSvcVmM.Items.Add('Всегда Headless — запускать ВМ напрямую в Session 0 сразу при старте ПК')
+[void]$cbSvcVmM.Items.Add('Только интерактивно — ждать вход пользователя и VM-Helper')
+$cbSvcVmM.SelectedIndex = [Math]::Max(0, [Array]::IndexOf($svcVmMap, [string]$svcInit.vmSessionMode))
+
+$chkSvcDkRep = New-Object Windows.Forms.CheckBox; $chkSvcDkRep.Text = 'Отправлять в Telegram отчёт после запуска Docker из службы'; $chkSvcDkRep.Location = New-Object Drawing.Point(16, 136); $chkSvcDkRep.AutoSize = $true; $chkSvcDkRep.Checked = [bool]$svcInit.sendDockerBootReport
+$btSvcLock   = New-FlatButton '🔒 Автоблокировка экрана при автовходе' 'secondary' 285 28 {
+    $inst = Join-Path $Dir 'Install-AutoLock.ps1'
+    if (Test-Path -LiteralPath $inst) { Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$inst`"" }
+}; $btSvcLock.Location = New-Object Drawing.Point(16, 166)
+$lSvcDockHint = New-Object Windows.Forms.Label; $lSvcDockHint.Location = New-Object Drawing.Point(16, 198); $lSvcDockHint.Size = New-Object Drawing.Size(724, 28); $lSvcDockHint.Font = $F_Small; $lSvcDockHint.ForeColor = $C_Muted
+$lSvcDockHint.Text = '💡 Контейнеры с restart: unless-stopped стартуют сами; в «Контейнеры» можно дописать имена через запятую. Кнопка 🔒 полезна при паре Sysinternals Autologon + Docker Desktop.'
+foreach ($c in @($lSvcDkM, $cbSvcDkM, $lSvcTo, $numSvcTo, $lSvcWsl, $cbSvcWsl, $lSvcCnt, $tbSvcCnt, $lSvcVmM, $cbSvcVmM, $chkSvcDkRep, $btSvcLock, $lSvcDockHint)) { $cSvcDock.Controls.Add($c) }
+
+$cSvcMods = New-Card 'Модули под управлением службы (применяются автоматически без перезапуска)' 0 572 760 132 ''
+$chkSvcAutoVm = New-Object Windows.Forms.CheckBox; $chkSvcAutoVm.Text = 'Автозапуск ВМ при старте'; $chkSvcAutoVm.Location = New-Object Drawing.Point(16, 40); $chkSvcAutoVm.AutoSize = $true; $chkSvcAutoVm.Checked = [bool]$svcInit.autostartVMs
+$chkSvcUps    = New-Object Windows.Forms.CheckBox; $chkSvcUps.Text = 'Мониторинг USB ИБП'; $chkSvcUps.Location = New-Object Drawing.Point(245, 40); $chkSvcUps.AutoSize = $true; $chkSvcUps.Checked = [bool]$svcInit.runUpsMonitor
+$chkSvcVmW    = New-Object Windows.Forms.CheckBox; $chkSvcVmW.Text = 'Сторож ВМ (Watchdog)'; $chkSvcVmW.Location = New-Object Drawing.Point(455, 40); $chkSvcVmW.AutoSize = $true; $chkSvcVmW.Checked = [bool]$svcInit.runVmWatchdog
+$chkSvcDkW    = New-Object Windows.Forms.CheckBox; $chkSvcDkW.Text = 'Сторож Docker'; $chkSvcDkW.Location = New-Object Drawing.Point(16, 68); $chkSvcDkW.AutoSize = $true; $chkSvcDkW.Checked = [bool]$svcInit.runDockerWatchdog
+$chkSvcBk     = New-Object Windows.Forms.CheckBox; $chkSvcBk.Text = 'Плановый бэкап по расписанию (из раздела «Расписание»)'; $chkSvcBk.Location = New-Object Drawing.Point(245, 68); $chkSvcBk.AutoSize = $true; $chkSvcBk.Checked = [bool]$svcInit.runScheduledBackup
+$btSvcSaveCfg = New-FlatButton 'Сохранить параметры службы' 'success' 220 28 {
+    if ($hasSvc) {
+        Save-ServiceConfig (Get-ServiceConfigFromUI) $Dir
+        $lSvcStat.Text = 'Параметры сохранены в Scripts\service-config.json (служба подхватит их в течение минуты).'
+        $lSvcStat.ForeColor = $C_Success
+    }
+}; $btSvcSaveCfg.Location = New-Object Drawing.Point(16, 94)
+foreach ($c in @($chkSvcAutoVm, $chkSvcUps, $chkSvcVmW, $chkSvcDkW, $chkSvcBk, $btSvcSaveCfg)) { $cSvcMods.Controls.Add($c) }
+
+function Refresh-SvcControlsEnabled {
+    $tbSvcUsr.Enabled = $rbSvcUser.Checked
+    $cbSvcWsl.Enabled = ($cbSvcDkM.SelectedIndex -eq 1)
+}
+$rbSvcUser.Add_CheckedChanged({ Refresh-SvcControlsEnabled })
+$rbSvcSys.Add_CheckedChanged({ Refresh-SvcControlsEnabled })
+$cbSvcDkM.Add_SelectedIndexChanged({ Refresh-SvcControlsEnabled })
+Refresh-SvcControlsEnabled
+
+function Get-ServiceConfigFromUI {
+    $stIdx = [Math]::Max(0, [Math]::Min($svcStartMap.Count - 1, $cbSvcSt.SelectedIndex))
+    $dkIdx = [Math]::Max(0, [Math]::Min($svcDkMap.Count - 1, $cbSvcDkM.SelectedIndex))
+    $vmIdx = [Math]::Max(0, [Math]::Min($svcVmMap.Count - 1, $cbSvcVmM.SelectedIndex))
+    $cnts = @($tbSvcCnt.Text -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    return [pscustomobject]@{
+        runAsMode             = $(if ($rbSvcSys.Checked) { 'localsystem' } else { 'user' })
+        runAsUser             = $tbSvcUsr.Text.Trim()
+        startType             = $svcStartMap[$stIdx]
+        bootDelaySec          = [int]$numSvcDel.Value
+        dockerMode            = $svcDkMap[$dkIdx]
+        dockerDesktopPath     = [string]$svcInit.dockerDesktopPath
+        wslDistro             = $cbSvcWsl.Text.Trim()
+        dockerStartTimeoutSec = [int]$numSvcTo.Value
+        autoStartContainers   = @($cnts)
+        sendDockerBootReport  = $chkSvcDkRep.Checked
+        autostartVMs          = $chkSvcAutoVm.Checked
+        vmSessionMode         = $svcVmMap[$vmIdx]
+        runUpsMonitor         = $chkSvcUps.Checked
+        runVmWatchdog         = $chkSvcVmW.Checked
+        runDockerWatchdog     = $chkSvcDkW.Checked
+        runScheduledBackup    = $chkSvcBk.Checked
+    }
+}
+
+function Refresh-ServiceView {
+    if (-not $hasSvc) { $lSvcStat.Text = 'Модуль Service-Common.ps1 не найден.'; return }
+    try {
+        $st = Get-BackupManagerServiceStatus $Dir
+        if ($st.installed) {
+            $tick = if ($st.lastTick) { try { ([datetime]$st.lastTick).ToLocalTime().ToString('dd.MM HH:mm:ss') } catch { $st.lastTick } } else { '—' }
+            $lines = @(
+                "Служба: $($st.status)   ·   Учётная запись: $($st.account)   ·   Тип запуска: $($st.startMode)$(if ($st.pid) { "   ·   PID: $($st.pid)" })",
+                "Docker: $(if ($st.dockerState) { $st.dockerState } else { '—' })   ·   Последний тик: $tick$(if ($st.message) { "   ·   $($st.message)" })"
+            )
+            $lSvcStat.Text = ($lines -join "`n")
+            $lSvcStat.ForeColor = if ($st.status -eq 'Running') { $C_Success } else { $C_Warn }
+        } else {
+            $exeTxt = if ($st.exePath) { "Бинарник найден: $($st.exePath)" } else { 'BackupManagerService.exe будет собран автоматически при установке.' }
+            $lSvcStat.Text = "⚪ Служба BackupManagerService ещё не установлена.`n$exeTxt"
+            $lSvcStat.ForeColor = $C_Muted
+        }
+    } catch { $lSvcStat.Text = "Ошибка проверки службы: $_"; $lSvcStat.ForeColor = $C_Danger }
+}
+
+function Invoke-ServiceInstaller([string]$action) {
+    $inst = Join-Path $Dir 'Install-Service.ps1'
+    if (-not (Test-Path -LiteralPath $inst)) { [Windows.Forms.MessageBox]::Show("Не найден $inst", 'Ошибка', 'OK', 'Error') | Out-Null; return }
+    $cfgNow = Get-ServiceConfigFromUI
+    if ($hasSvc) { Save-ServiceConfig $cfgNow $Dir }
+    $argStr = "-NoProfile -ExecutionPolicy Bypass -File `"$inst`" -Action $action -StartType $($cfgNow.startType)"
+    if ($action -eq 'Install') {
+        $acct = if ($cfgNow.runAsMode -eq 'localsystem') { 'LocalSystem' } elseif ($cfgNow.runAsUser) { $cfgNow.runAsUser } else { $curWinUser }
+        $argStr += " -RunAsUser `"$acct`""
+    }
+    Start-Process powershell.exe -Verb RunAs -ArgumentList $argStr
+}
+$btSvcInst.Add_Click({ Invoke-ServiceInstaller 'Install' })
+$btSvcStart.Add_Click({ Invoke-ServiceInstaller 'Start' })
+$btSvcStop.Add_Click({ Invoke-ServiceInstaller 'Stop' })
+$btSvcUnin.Add_Click({
+    if ([Windows.Forms.MessageBox]::Show('Удалить службу Windows BackupManagerService?', 'Удаление службы', 'YesNo', 'Question') -eq 'Yes') {
+        Invoke-ServiceInstaller 'Uninstall'
+    }
+})
+$btSvcRefr.Add_Click({ Refresh-ServiceView })
+$btSvcRec.Add_Click({
+    $rbSvcUser.Checked = $true; if (-not $tbSvcUsr.Text.Trim()) { $tbSvcUsr.Text = $curWinUser }
+    $cbSvcSt.SelectedIndex = 0; $numSvcDel.Value = 15; $cbSvcDkM.SelectedIndex = 0; $numSvcTo.Value = 240
+    $cbSvcVmM.SelectedIndex = 0; $chkSvcDkRep.Checked = $true; $chkSvcAutoVm.Checked = $true
+    $chkSvcUps.Checked = $true; $chkSvcVmW.Checked = $true; $chkSvcDkW.Checked = $true; $chkSvcBk.Checked = $true
+    $lSvcStat.Text = 'Применены рекомендуемые параметры службы. Нажмите «Установить / обновить службу» или «Сохранить всё».'
+    $lSvcStat.ForeColor = $C_Accent
+})
+$scSvc.Controls.Add($cSvcStat); $scSvc.Controls.Add($cSvcAcct); $scSvc.Controls.Add($cSvcDock); $scSvc.Controls.Add($cSvcMods)
+$scSvc.Add_SizeChanged({ $cw = [Math]::Max(755, $scSvc.ClientSize.Width - 6); foreach ($c in @($cSvcStat, $cSvcAcct, $cSvcDock, $cSvcMods)) { $c.Width = $cw } })
+$pSvc.Controls.Add($scSvc)
 
 # --- 6. Хранилище и NAS ---
 $pStore = New-Page 'storage' '💾' 'Хранилище и NAS' 'Хранилище, NAS и локальный буфер' 'Куда складывать бэкапы (NAS SMB с логином/паролем или локальный диск) и куда сохранять локальную копию перед отправкой.'
@@ -1885,6 +2061,7 @@ $btSave = New-FlatButton 'Сохранить всё' 'primary' 135 34 {
             Save-TelegramConfig $tgCur $Dir
         }
         if ($hasUps) { Save-UpsConfig (Get-UpsConfigFromUI) $Dir }
+        if ($hasSvc) { Save-ServiceConfig (Get-ServiceConfigFromUI) $Dir }
 
         [Windows.Forms.MessageBox]::Show('Все настройки сохранены. Сторож и ИБП применят изменения в течение минуты, бэкап и автозапуск — при следующем запуске.', 'Сохранено', 'OK', 'Information') | Out-Null
         $form.Close()

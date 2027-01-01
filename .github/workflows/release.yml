@@ -27,9 +27,14 @@ jobs:
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Updater.ps1
 
-      - name: Build BackupManager.exe
+      - name: Build BackupManager.exe & BackupManagerService.exe
         shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Scripts\Build-Exe.ps1 -OutFile .\dist\BackupManager.exe
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Scripts\Build-Exe.ps1 -OutFile .\dist\BackupManager.exe -ServiceOutFile .\dist\BackupManagerService.exe
+          $svcCheck = & .\dist\BackupManagerService.exe --test-config --scripts-dir .\Scripts
+          Write-Host "Service self-check: $svcCheck"
+          $svcObj = $svcCheck | ConvertFrom-Json
+          if (-not $svcObj.ok) { throw 'BackupManagerService.exe --test-config failed' }
 
       - name: Package Release Archive
         shell: powershell
@@ -40,6 +45,7 @@ jobs:
           New-Item -ItemType Directory -Force $stage | Out-Null
 
           Copy-Item .\dist\BackupManager.exe (Join-Path $stage 'BackupManager.exe')
+          Copy-Item .\dist\BackupManagerService.exe (Join-Path $stage 'BackupManagerService.exe')
           foreach ($f in @('README.md', 'CHANGELOG.md', 'LICENSE', 'VERSION', '.gitignore', '.gitattributes')) {
             if (Test-Path $f) { Copy-Item $f $stage }
           }
@@ -50,7 +56,7 @@ jobs:
           $zipPath = ".\dist\BackupManager-$tag.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
 
-          $hashes = foreach ($file in @(Get-Item .\dist\BackupManager.exe, $zipPath)) {
+          $hashes = foreach ($file in @(Get-Item .\dist\BackupManager.exe, .\dist\BackupManagerService.exe, $zipPath)) {
             $h = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$h  $($file.Name)"
           }
@@ -63,6 +69,7 @@ jobs:
           name: BackupManager-windows
           path: |
             dist/BackupManager.exe
+            dist/BackupManagerService.exe
             dist/BackupManager-*.zip
             dist/SHA256SUMS.txt
 
@@ -73,5 +80,6 @@ jobs:
           generate_release_notes: true
           files: |
             dist/BackupManager.exe
+            dist/BackupManagerService.exe
             dist/BackupManager-*.zip
             dist/SHA256SUMS.txt

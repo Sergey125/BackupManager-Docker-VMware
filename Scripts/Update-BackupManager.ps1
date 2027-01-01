@@ -91,7 +91,11 @@ function Test-ProtectedUpdateFile([string]$fileName) {
         'docker-watchdog-state.json',
         'docker-watchdog-health.json',
         'docker-watchdog-paused.txt',
-        'docker-restart-after-boot.txt'
+        'docker-restart-after-boot.txt',
+        'service-config.json',
+        'service-status.json',
+        'service-state.json',
+        'service-docker-state.json'
     )
     if ($exact -contains $n) { return $true }
     if ($n -match '\.(log|old|previous|tmp|bak)$') { return $true }

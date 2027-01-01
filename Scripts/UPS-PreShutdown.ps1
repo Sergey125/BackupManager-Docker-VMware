@@ -48,9 +48,43 @@ if (-not $upsCfg.stopVMs -and -not $upsCfg.stopDocker) {
 }
 
 if (-not $helper) {
-    Write-Log 'помощник не запущен (нет интерактивного сеанса) — ВМ выключит Windows'
-    Send-Telegram "⚠️ <b>$(Escape-TelegramHtml $env:COMPUTERNAME)</b>: помощник ВМ не запущен, ВМ будут выключены вместе с Windows без штатного завершения" -Retries 1 -RetryDelaySeconds 0 -TimeoutSec 5 | Out-Null
-    exit
+    Write-Log 'помощник VM-Helper не запущен (headless / служба без входа) — выполняю прямую остановку ВМ и Docker'
+    if (Test-Path -LiteralPath (Join-Path $dir 'VM-Common.ps1')) { . (Join-Path $dir 'VM-Common.ps1') }
+    $reasonTxt = if ($Reason) { " ($(Escape-TelegramHtml $Reason))" } else { '' }
+    Send-Telegram "⚡ <b>$(Escape-TelegramHtml $env:COMPUTERNAME)</b>: ИБП начал выключение$reasonTxt — штатно выключаю сервисы (режим службы)" -Retries 1 -RetryDelaySeconds 0 -TimeoutSec 5 | Out-Null
+
+    $vmrun  = if (Get-Command Resolve-VMRunExe -ErrorAction SilentlyContinue) { Resolve-VMRunExe } else { 'C:\Program Files\VMware\VMware Workstation\vmrun.exe' }
+    $docker = if (Get-Command Resolve-DockerExe -ErrorAction SilentlyContinue) { Resolve-DockerExe } else { 'C:\Program Files\Docker\Docker\resources\bin\docker.exe' }
+    $stoppedVms = @(); $leftVms = @(); $contCount = 0
+
+    if ($upsCfg.stopVMs -and (Test-Path -LiteralPath $vmrun)) {
+        $runningVms = @(& $vmrun list 2>$null | Select-Object -Skip 1 | Where-Object { $_ -like '*.vmx' })
+        Write-Log "прямая остановка ВМ: $($runningVms -join ', ')"
+        foreach ($vmx in $runningVms) {
+            if ($vmx -match '["\r\n]') { continue }
+            $tools = (& $vmrun -T ws checkToolsState $vmx 2>$null) -eq 'running'
+            $a = if ($tools) { "-T ws stop `"$vmx`" soft" } else { "-T ws suspend `"$vmx`"" }
+            Start-Process $vmrun -ArgumentList $a -WindowStyle Hidden
+        }
+        $vmDead = (Get-Date).AddSeconds([Math]::Min(220, [Math]::Max(60, [int]$upsCfg.maxWaitSeconds - 45)))
+        while ((Get-Date) -lt $vmDead -and (@(& $vmrun list 2>$null | Where-Object { $runningVms -contains $_ }).Count)) { Start-Sleep -Seconds 3 }
+        $leftVms = @(& $vmrun list 2>$null | Where-Object { $runningVms -contains $_ })
+        foreach ($vmx in $leftVms) { & $vmrun -T ws suspend $vmx 2>&1 | Out-Null }
+        $leftVms = @(& $vmrun list 2>$null | Where-Object { $runningVms -contains $_ })
+        $stoppedVms = @($runningVms | ForEach-Object { '{0} ({1})' -f [IO.Path]::GetFileNameWithoutExtension($_), $(if ($leftVms -contains $_) { 'НЕ остановлена' } else { 'остановлена' }) })
+    }
+    if ($upsCfg.stopDocker -and (Test-Path -LiteralPath $docker)) {
+        $cont = @(& $docker ps --format '{{.Names}}' 2>$null | Where-Object { $_ })
+        if ($cont.Count -gt 0) {
+            [IO.File]::WriteAllLines((Join-Path $dir 'docker-restart-after-boot.txt'), [string[]]$cont, (New-Object Text.UTF8Encoding $false))
+            & $docker stop --time 20 @cont 2>&1 | Out-Null
+            $contCount = $cont.Count
+        }
+    }
+    Write-Log "прямая остановка завершена: ВМ=$($stoppedVms -join '; '); контейнеров=$contCount"
+    $vmLines = ($stoppedVms | ForEach-Object { "• $(Escape-TelegramHtml ([string]$_))" }) -join "`n"
+    Send-Telegram ("🔌 <b>$(Escape-TelegramHtml $env:COMPUTERNAME)</b>: сервисы остановлены (служба), Windows выключается`n" + $(if ($vmLines) { $vmLines + "`n" } else { '' }) + "контейнеров остановлено: $contCount") -Retries 1 -RetryDelaySeconds 0 -TimeoutSec 5 | Out-Null
+    exit 0
 }
 
 New-Item -ItemType Directory -Force $req | Out-Null
