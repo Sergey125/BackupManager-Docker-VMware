@@ -2,6 +2,20 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), проект использует [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [2.1.2] - 2027-01-01
+
+### Исправлено (аудит стабильности запуска и совместимости)
+- **Launcher/BackupManagerLauncher.cs (критично):** убрана передача `-SplashEvent` аргументом командной строки (вызывавшая падение старых версий `Backup-Settings.ps1` и молчаливое закрытие заставки). Теперь событие передаётся через переменную окружения `BM_SPLASH_EVENT` (100% обратная совместимость + определение `MainWindowHandle`), а `stderr` PowerShell перехватывается с выводом `MessageBox` и записью `BackupManager-launcher.log` при любой ошибке.
+- **Scripts/Backup-Settings.ps1:**
+  - Добавлен глобальный перехватчик ошибок `trap` с записью стека в `Scripts\Backup-Settings-error.log` и `MessageBox` — окно больше никогда не пропадает молча.
+  - Добавлена защита `Clamp-Int` для всех `NumericUpDown` и безопасные значения по умолчанию при отсутствии секций `docker`/`vms` в устаревших JSON-конфигах.
+  - Локальная PS-заставка закрывается строго перед `$form.ShowDialog()` (без конфликта модального фокуса); добавлен режим `-SmokeTest`.
+- **Scripts/Update-BackupManager.ps1:** `Copy-ProgramFiles` теперь копирует также `Launcher\*.cs`, чтобы `Build-Exe.ps1` / `Install-Service.ps1` после обновления всегда собирали актуальный `BackupManagerService.exe`.
+- **Scripts/Config-Portable.ps1:** добавлен `service-config.json` в экспорт, резервирование и импорт профиля `.bmbundle`.
+- **Scripts/Backup-VMs.ps1:** корректный чистый выход при пустой очереди (нет включённых ВМ и Docker выключен).
+- **Все модули сохранения JSON (`Config-Portable`, `Telegram`, `UPS-Common`, `Update-BackupManager`, `VM-Common`, `Watchdog-Common`, `Watchdog-Docker`):** добавлен fallback `[IO.File]::Copy` вокруг `[IO.File]::Replace` на случай блокировок антивирусом/Defender или SMB.
+- **tests/Test-GuiSmoke.ps1 + CI (`windows-latest`):** добавлен реальный сквозной запуск `Backup-Settings.ps1 -SmokeTest` (на обычном и legacy v1.0 конфиге) и `BackupManager.exe -SmokeTest` при каждой сборке.
+
 ## [2.1.1] - 2027-01-01
 
 ### Добавлено и ускорено

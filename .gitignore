@@ -43,3 +43,5 @@ Scripts/service-config.json
 Scripts/service-status.json
 Scripts/service-state.json
 Scripts/service-docker-state.json
+Scripts/Backup-Settings-error.log
+Scripts/BackupManager-launcher.log

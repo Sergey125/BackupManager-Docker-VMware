@@ -257,8 +257,10 @@ function Save-BackupConfig($c, [string]$path) {
     $tmp = "$path.$([guid]::NewGuid()).tmp"
     try {
         [IO.File]::WriteAllText($tmp, $txt, (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $path) { [IO.File]::Replace($tmp, $path, "$path.previous") }
-        else { [IO.File]::Move($tmp, $path) }
+        if (Test-Path -LiteralPath $path) {
+            try { [IO.File]::Replace($tmp, $path, "$path.previous") }
+            catch { [IO.File]::Copy($tmp, $path, $true) }
+        } else { [IO.File]::Move($tmp, $path) }
     } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } }
 }
 
@@ -273,8 +275,10 @@ function Save-AutostartConfig($c, [string]$path) {
     $tmp = "$path.$([guid]::NewGuid()).tmp"
     try {
         [IO.File]::WriteAllText($tmp, $txt, (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $path) { [IO.File]::Replace($tmp, $path, "$path.previous") }
-        else { [IO.File]::Move($tmp, $path) }
+        if (Test-Path -LiteralPath $path) {
+            try { [IO.File]::Replace($tmp, $path, "$path.previous") }
+            catch { [IO.File]::Copy($tmp, $path, $true) }
+        } else { [IO.File]::Move($tmp, $path) }
     } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } }
 }
 
@@ -677,8 +681,10 @@ function Save-NasCredentials([string]$nasHost, [string]$username, [string]$passw
     $tmp = "$path.$([guid]::NewGuid()).tmp"
     try {
         [IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 3), (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $path) { [IO.File]::Replace($tmp, $path, "$path.previous") }
-        else { [IO.File]::Move($tmp, $path) }
+        if (Test-Path -LiteralPath $path) {
+            try { [IO.File]::Replace($tmp, $path, "$path.previous") }
+            catch { [IO.File]::Copy($tmp, $path, $true) }
+        } else { [IO.File]::Move($tmp, $path) }
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     }

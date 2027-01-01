@@ -88,8 +88,10 @@ function Save-TelegramConfig($cfg, [string]$dir = $PSScriptRoot) {
     $tmp = "$cfgPath.$([guid]::NewGuid()).tmp"
     try {
         [IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $cfgPath) { [IO.File]::Replace($tmp, $cfgPath, "$cfgPath.previous") }
-        else { [IO.File]::Move($tmp, $cfgPath) }
+        if (Test-Path -LiteralPath $cfgPath) {
+            try { [IO.File]::Replace($tmp, $cfgPath, "$cfgPath.previous") }
+            catch { [IO.File]::Copy($tmp, $cfgPath, $true) }
+        } else { [IO.File]::Move($tmp, $cfgPath) }
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     }

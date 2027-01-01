@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
@@ -18,11 +19,16 @@ namespace BackupManagerLauncher
         private readonly Label _lblSub;
         private int _tickCount;
 
+        public bool ChildExitedEarly { get; private set; }
+        public int ChildExitCode { get; private set; }
+
         public SplashForm(EventWaitHandle readyEvent, Process childProc)
         {
             _readyEvent = readyEvent;
             _childProc = childProc;
             _startedUtc = DateTime.UtcNow;
+            ChildExitedEarly = false;
+            ChildExitCode = 0;
 
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
@@ -155,11 +161,25 @@ namespace BackupManagerLauncher
 
             if (!done && _childProc != null)
             {
-                try { if (_childProc.HasExited) done = true; }
+                try
+                {
+                    _childProc.Refresh();
+                    if (_childProc.HasExited)
+                    {
+                        ChildExitedEarly = true;
+                        ChildExitCode = _childProc.ExitCode;
+                        done = true;
+                    }
+                    else if (_childProc.MainWindowHandle != IntPtr.Zero)
+                    {
+                        // Совместимость со старыми версиями Backup-Settings.ps1, которые не знают про BM_SPLASH_EVENT
+                        done = true;
+                    }
+                }
                 catch { done = true; }
             }
 
-            if (!done && (DateTime.UtcNow - _startedUtc).TotalSeconds > 30)
+            if (!done && (DateTime.UtcNow - _startedUtc).TotalSeconds > 35)
             {
                 done = true;
             }
@@ -190,6 +210,15 @@ namespace BackupManagerLauncher
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            bool smokeMode = false;
+            if (args != null)
+            {
+                foreach (string a in args)
+                {
+                    if (string.Equals(a, "-SmokeTest", StringComparison.OrdinalIgnoreCase)) smokeMode = true;
+                }
+            }
+
             try
             {
                 string exeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
@@ -214,12 +243,15 @@ namespace BackupManagerLauncher
 
                 if (scriptPath == null)
                 {
-                    MessageBox.Show(
-                        "Не найден файл Backup-Settings.ps1.\n\nПоместите BackupManager.exe в папку проекта или в каталог Scripts.",
-                        "Backup Manager",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error
-                    );
+                    if (!smokeMode)
+                    {
+                        MessageBox.Show(
+                            "Не найден файл Backup-Settings.ps1.\n\nПоместите BackupManager.exe в папку проекта или в каталог Scripts.",
+                            "Backup Manager",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error
+                        );
+                    }
                     return 1;
                 }
 
@@ -232,14 +264,14 @@ namespace BackupManagerLauncher
                 string eventName = "Local\\BackupManager-Splash-" + Guid.NewGuid().ToString("N");
                 using (var readyEvent = new EventWaitHandle(false, EventResetMode.ManualReset, eventName))
                 {
+                    // Передаём BM_SPLASH_EVENT через переменную окружения (100% совместимо с любыми версиями Backup-Settings.ps1!)
                     var argList = new List<string>
                     {
                         "-NoProfile",
                         "-STA",
                         "-WindowStyle", "Hidden",
                         "-ExecutionPolicy", "Bypass",
-                        "-File", scriptPath,
-                        "-SplashEvent", eventName
+                        "-File", scriptPath
                     };
                     if (args != null && args.Length > 0)
                     {
@@ -253,14 +285,69 @@ namespace BackupManagerLauncher
                         WorkingDirectory = Path.GetDirectoryName(scriptPath),
                         UseShellExecute = false,
                         CreateNoWindow = true,
-                        WindowStyle = ProcessWindowStyle.Hidden
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                        RedirectStandardError = true,
+                        StandardErrorEncoding = Encoding.UTF8
                     };
+                    psi.EnvironmentVariables["BM_SPLASH_EVENT"] = eventName;
 
-                    using (Process proc = Process.Start(psi))
+                    var errBuf = new StringBuilder();
+                    using (Process proc = new Process())
                     {
+                        proc.StartInfo = psi;
+                        proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs ev)
+                        {
+                            if (!string.IsNullOrEmpty(ev.Data))
+                            {
+                                lock (errBuf)
+                                {
+                                    if (errBuf.Length < 4000) errBuf.AppendLine(ev.Data);
+                                }
+                            }
+                        };
+                        proc.Start();
+                        proc.BeginErrorReadLine();
+
+                        bool earlyExit = false;
+                        int exitCode = 0;
                         using (var splash = new SplashForm(readyEvent, proc))
                         {
                             Application.Run(splash);
+                            earlyExit = splash.ChildExitedEarly;
+                            exitCode = splash.ChildExitCode;
+                        }
+
+                        if (smokeMode)
+                        {
+                            proc.WaitForExit(20000);
+                            if (!proc.HasExited)
+                            {
+                                try { proc.Kill(); } catch { }
+                                return 2;
+                            }
+                            return proc.ExitCode;
+                        }
+
+                        if (earlyExit && exitCode != 0)
+                        {
+                            string errTxt;
+                            lock (errBuf) { errTxt = errBuf.ToString().Trim(); }
+                            string logPath = Path.Combine(Path.GetDirectoryName(scriptPath), "BackupManager-launcher.log");
+                            try
+                            {
+                                File.AppendAllText(
+                                    logPath,
+                                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  ExitCode=" + exitCode + Environment.NewLine + errTxt + Environment.NewLine,
+                                    new UTF8Encoding(false)
+                                );
+                            }
+                            catch { }
+
+                            string msg = "Не удалось открыть окно Backup Manager (код " + exitCode + ").";
+                            if (!string.IsNullOrEmpty(errTxt)) msg += "\n\n" + errTxt;
+                            msg += "\n\nЖурнал: " + logPath;
+                            MessageBox.Show(msg, "Backup Manager — Ошибка запуска", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            return exitCode;
                         }
                     }
                 }
@@ -268,12 +355,15 @@ namespace BackupManagerLauncher
             }
             catch (Exception ex)
             {
-                MessageBox.Show(
-                    "Не удалось запустить Backup Manager:\n" + ex.Message,
-                    "Backup Manager — Ошибка",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error
-                );
+                if (!smokeMode)
+                {
+                    MessageBox.Show(
+                        "Не удалось запустить Backup Manager:\n" + ex.Message,
+                        "Backup Manager — Ошибка",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
+                }
                 return 1;
             }
         }

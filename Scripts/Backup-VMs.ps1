@@ -303,6 +303,10 @@ foreach ($vm in $cfg.vms) {
     $queue += [pscustomobject]@{ vm = $vm; size = (Get-VMSize $vm) }
 }
 $queue = @($queue | Sort-Object size)
+if (-not $doDocker -and $queue.Count -eq 0) {
+    Write-Log "нечего бэкапить: нет включённых ВМ и Docker выключен (режим: $Part)"
+    exit 0
+}
 Write-Log ('порядок (по размеру): ' + (($queue | ForEach-Object { '{0} {1:N1} ГБ' -f $_.vm.name, ($_.size / 1GB) }) -join ' -> '))
 
 $allStart = Get-Date

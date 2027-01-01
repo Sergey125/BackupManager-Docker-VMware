@@ -36,6 +36,10 @@ jobs:
           $svcObj = $svcCheck | ConvertFrom-Json
           if (-not $svcObj.ok) { throw 'BackupManagerService.exe --test-config failed' }
 
+      - name: Run Real Windows GUI & Launcher Smoke Tests
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-GuiSmoke.ps1 -LauncherExe .\dist\BackupManager.exe
+
       - name: Package Release Archive
         shell: powershell
         run: |

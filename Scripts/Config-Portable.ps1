@@ -172,8 +172,10 @@ function Save-BackupEncryptionKey([string]$keyText, [string]$hint = '', [string]
     $tmp = "$path.$([guid]::NewGuid()).tmp"
     try {
         [IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 3), (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $path) { [IO.File]::Replace($tmp, $path, "$path.previous") }
-        else { [IO.File]::Move($tmp, $path) }
+        if (Test-Path -LiteralPath $path) {
+            try { [IO.File]::Replace($tmp, $path, "$path.previous") }
+            catch { [IO.File]::Copy($tmp, $path, $true) }
+        } else { [IO.File]::Move($tmp, $path) }
     } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } }
 }
 
@@ -186,7 +188,7 @@ function Export-BackupManagerProfile([string]$OutputFile, [string]$Passphrase = 
     try {
         $exported = @()
         # Основные конфигурации (всегда включаем)
-        foreach ($f in @('backup-vms.json', 'autostart-vms.json', 'watchdog-vms.json', 'ups-config.json', 'docker-watchdog.json')) {
+        foreach ($f in @('backup-vms.json', 'autostart-vms.json', 'watchdog-vms.json', 'ups-config.json', 'docker-watchdog.json', 'service-config.json')) {
             $p = Join-Path $dir $f
             if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $stage $f) -Force; $exported += $f }
         }
@@ -263,13 +265,13 @@ function Import-BackupManagerProfile([string]$InputFile, [string]$Passphrase = '
         # Резервная копия текущих конфигов перед импортом
         $preBak = Join-Path (Join-Path $dir '_backups') ("pre-import-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
         New-Item -ItemType Directory -Force $preBak | Out-Null
-        foreach ($cf in @('backup-vms.json', 'autostart-vms.json', 'watchdog-vms.json', 'ups-config.json', 'docker-watchdog.json', 'telegram.json', 'update.json', 'nas-credentials.json')) {
+        foreach ($cf in @('backup-vms.json', 'autostart-vms.json', 'watchdog-vms.json', 'ups-config.json', 'docker-watchdog.json', 'service-config.json', 'telegram.json', 'update.json', 'nas-credentials.json')) {
             $cp = Join-Path $dir $cf
             if (Test-Path -LiteralPath $cp) { Copy-Item -LiteralPath $cp -Destination (Join-Path $preBak $cf) -Force }
         }
 
         $restored = @()
-        foreach ($f in @('backup-vms.json', 'autostart-vms.json', 'watchdog-vms.json', 'ups-config.json', 'docker-watchdog.json', 'telegram.json', 'update.json')) {
+        foreach ($f in @('backup-vms.json', 'autostart-vms.json', 'watchdog-vms.json', 'ups-config.json', 'docker-watchdog.json', 'service-config.json', 'telegram.json', 'update.json')) {
             $sp = Join-Path $ext $f
             if (Test-Path -LiteralPath $sp) {
                 $null = (Get-Content -LiteralPath $sp -Raw -Encoding utf8 -ErrorAction Stop) | ConvertFrom-Json -ErrorAction Stop

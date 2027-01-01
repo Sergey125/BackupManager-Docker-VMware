@@ -2,11 +2,32 @@
 # Современный Windows 11 Fluent-интерфейс (DPI-aware, боковая навигация, карточки).
 # Параметры:
 #   -WatchdogTab   сразу открыть раздел «Сторож ВМ»
-#   -SplashEvent   имя системного события (EventWaitHandle) для закрытия заставки BackupManager.exe
+#   -SplashEvent   имя системного события (EventWaitHandle) для закрытия заставки BackupManager.exe (также читается из $env:BM_SPLASH_EVENT)
+#   -SmokeTest     автоматическая проверка запуска GUI (для CI-тестирования)
 
-param([switch]$WatchdogTab, [string]$SplashEvent = '')
+param([switch]$WatchdogTab, [string]$SplashEvent = '', [switch]$SmokeTest)
+
+if (-not $SplashEvent -and $env:BM_SPLASH_EVENT) { $SplashEvent = $env:BM_SPLASH_EVENT }
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+
+trap {
+    try { if (Get-Command Close-SplashWindow -ErrorAction SilentlyContinue) { Close-SplashWindow } } catch {}
+    $errMsg = "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] UNHANDLED GUI ERROR:`r`n$_`r`n$($_.InvocationInfo.PositionMessage)`r`n$($_.ScriptStackTrace)`r`n"
+    try { [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'Backup-Settings-error.log'), $errMsg, (New-Object Text.UTF8Encoding $false)) } catch {}
+    if (-not $SmokeTest) {
+        try { [Windows.Forms.MessageBox]::Show("Ошибка при работе Backup Manager:`n$($_.Exception.Message)`n`nПодробности записаны в Scripts\Backup-Settings-error.log", 'Backup Manager — Ошибка', 'OK', 'Error') | Out-Null } catch {}
+    } else {
+        Write-Error $errMsg
+    }
+    exit 1
+}
+
+function Clamp-Int($val, [int]$min, [int]$max, [int]$fallback) {
+    $n = $fallback
+    try { if ($null -ne $val -and "$val" -ne '') { $n = [int]$val } } catch { $n = $fallback }
+    return [Math]::Max($min, [Math]::Min($max, $n))
+}
 
 # Включаем Per-Monitor DPI Awareness до создания окон (чёткий шрифт на 125%/150%/200% масштабировании)
 if (-not ('BMWinDpi.Helper' -as [type])) {
@@ -142,11 +163,19 @@ $hasUpdater = Test-Path -LiteralPath $updScript
 if ($hasUpdater) { . $updScript -LibraryOnly -TargetDir $Dir }
 $appVerInfo = if ($hasUpdater) { Get-LocalVersionInfo $Dir } else { [pscustomobject]@{ version = '1.0.0'; date = ''; shortCommit = ''; installType = 'standalone'; gitBranch = '' } }
 
-# Быстрый старт: сразу читаем сохранённые JSON, а сканирование ВМ/Docker/размеров запускаем асинхронно после показа окна
+# Быстрый старт: сразу читаем сохранённые JSON (с защитой от отсутствующих/устаревших полей), а сканирование ВМ/Docker/размеров запускаем асинхронно после показа окна
 $syncMsgs = @()
 $dockerUp = $false
-$bPath = Join-Path $Dir 'backup-vms.json';    $b = Get-Content $bPath -Raw -Encoding utf8 | ConvertFrom-Json
-$aPath = Join-Path $Dir 'autostart-vms.json'; $a = Get-Content $aPath -Raw -Encoding utf8 | ConvertFrom-Json
+$bPath = Join-Path $Dir 'backup-vms.json'
+$aPath = Join-Path $Dir 'autostart-vms.json'
+$b = if (Test-Path -LiteralPath $bPath) { Get-Content $bPath -Raw -Encoding utf8 | ConvertFrom-Json } else { [pscustomobject]@{ nas = ''; vms = @() } }
+if (-not $b.PSObject.Properties['nas']) { $b | Add-Member -NotePropertyName nas -NotePropertyValue '' -Force }
+if (-not $b.PSObject.Properties['vms'] -or $null -eq $b.vms) { $b | Add-Member -NotePropertyName vms -NotePropertyValue @() -Force }
+if (-not $b.PSObject.Properties['docker'] -or $null -eq $b.docker) {
+    $b | Add-Member -NotePropertyName docker -NotePropertyValue ([pscustomobject]@{ enabled = $false; keepCopies = 3; files = ''; excludeDirs = @(); stage = ''; dest = ''; keepArchives = @(); volumes = @() }) -Force
+}
+$a = if (Test-Path -LiteralPath $aPath) { Get-Content $aPath -Raw -Encoding utf8 | ConvertFrom-Json } else { [pscustomobject]@{ vms = @() } }
+if (-not $a.PSObject.Properties['vms'] -or $null -eq $a.vms) { $a | Add-Member -NotePropertyName vms -NotePropertyValue @() -Force }
 
 # --- Палитра и типографика (Windows 11 Fluent Light) ---
 $C_Bg       = [Drawing.Color]::FromArgb(243, 246, 250)   # фон рабочей области
@@ -1065,7 +1094,7 @@ $cWCtl = New-Card '' 0 0 0 132 'Bottom'
 $watchPanel = New-Object Windows.Forms.FlowLayoutPanel; $watchPanel.Dock = 'Top'; $watchPanel.Height = 36; $watchPanel.BackColor = $C_Card
 $chkWatch = New-Object Windows.Forms.CheckBox; $chkWatch.Text = 'Включить сторожа'; $chkWatch.Width = 155; $chkWatch.Font = $F_Bold; $chkWatch.Checked = [bool]$w.enabled; $chkWatch.Margin = New-Object Windows.Forms.Padding(0, 4, 8, 0)
 $watchDelayLabel = New-Object Windows.Forms.Label; $watchDelayLabel.Text = 'Задержка (мин, рек. 3–5):'; $watchDelayLabel.AutoSize = $true; $watchDelayLabel.Margin = New-Object Windows.Forms.Padding(0, 6, 4, 0)
-$watchDelay = New-Object Windows.Forms.NumericUpDown; $watchDelay.Minimum = 1; $watchDelay.Maximum = 60; $watchDelay.Value = [int]$w.delayMinutes; $watchDelay.Width = 54; $watchDelay.Margin = New-Object Windows.Forms.Padding(0, 3, 10, 0)
+$watchDelay = New-Object Windows.Forms.NumericUpDown; $watchDelay.Minimum = 1; $watchDelay.Maximum = 60; $watchDelay.Value = (Clamp-Int $w.delayMinutes 1 60 3); $watchDelay.Width = 54; $watchDelay.Margin = New-Object Windows.Forms.Padding(0, 3, 10, 0)
 $watchRec    = New-FlatButton '★ Рекомендуемые' 'secondary' 138 28 { $chkWatch.Checked = $true; $watchDelay.Value = 3 }
 $watchPause  = New-FlatButton '⏸ Пауза' 'secondary' 94 28 { [IO.File]::WriteAllText((Join-Path $Dir 'watchdog-paused.txt'), (Get-Date).ToString('o')); Refresh-Watchdog }
 $watchResume = New-FlatButton '▶ Снять паузу' 'success' 116 28 {
@@ -1135,7 +1164,7 @@ $cDwCtl = New-Card '' 0 0 0 120 'Bottom'
 $pDwR1 = New-Object Windows.Forms.FlowLayoutPanel; $pDwR1.Dock = 'Top'; $pDwR1.Height = 34; $pDwR1.BackColor = $C_Card
 $chkDwEn    = New-Object Windows.Forms.CheckBox; $chkDwEn.Text = 'Включить сторожа Docker'; $chkDwEn.Font = $F_Bold; $chkDwEn.AutoSize = $true; $chkDwEn.Checked = [bool]$dwInit.enabled; $chkDwEn.Margin = New-Object Windows.Forms.Padding(0, 4, 12, 0)
 $lDwDel     = New-Object Windows.Forms.Label; $lDwDel.Text = 'Задержка (мин, рек. 3):'; $lDwDel.AutoSize = $true; $lDwDel.Margin = New-Object Windows.Forms.Padding(0, 6, 4, 0)
-$numDwDel   = New-Object Windows.Forms.NumericUpDown; $numDwDel.Minimum = 1; $numDwDel.Maximum = 60; $numDwDel.Value = [int]$dwInit.delayMinutes; $numDwDel.Width = 54; $numDwDel.Margin = New-Object Windows.Forms.Padding(0, 3, 12, 0)
+$numDwDel   = New-Object Windows.Forms.NumericUpDown; $numDwDel.Minimum = 1; $numDwDel.Maximum = 60; $numDwDel.Value = (Clamp-Int $dwInit.delayMinutes 1 60 3); $numDwDel.Width = 54; $numDwDel.Margin = New-Object Windows.Forms.Padding(0, 3, 12, 0)
 $chkDwRest  = New-Object Windows.Forms.CheckBox; $chkDwRest.Text = 'Автоперезапуск'; $chkDwRest.AutoSize = $true; $chkDwRest.Checked = [bool]$dwInit.autoRestart; $chkDwRest.Margin = New-Object Windows.Forms.Padding(0, 4, 10, 0)
 $chkDwAlert = New-Object Windows.Forms.CheckBox; $chkDwAlert.Text = 'Алерт Restarting/Unhealthy'; $chkDwAlert.AutoSize = $true; $chkDwAlert.Checked = [bool]$dwInit.alertOnRestartingLoop; $chkDwAlert.Margin = New-Object Windows.Forms.Padding(0, 4, 0, 0)
 foreach ($c in @($chkDwEn, $lDwDel, $numDwDel, $chkDwRest, $chkDwAlert)) { $pDwR1.Controls.Add($c) }
@@ -1210,7 +1239,7 @@ $svcStartMap = @('delayed', 'auto', 'manual')
 [void]$cbSvcSt.Items.Add('Авто (отложенный, рек.)'); [void]$cbSvcSt.Items.Add('Авто (сразу)'); [void]$cbSvcSt.Items.Add('Вручную')
 $cbSvcSt.SelectedIndex = [Math]::Max(0, [Array]::IndexOf($svcStartMap, [string]$svcInit.startType))
 $lSvcDel   = New-Object Windows.Forms.Label; $lSvcDel.Text = 'Пауза (с):'; $lSvcDel.Location = New-Object Drawing.Point(584, 92); $lSvcDel.Size = New-Object Drawing.Size(68, 22)
-$numSvcDel = New-Object Windows.Forms.NumericUpDown; $numSvcDel.Location = New-Object Drawing.Point(656, 89); $numSvcDel.Width = 60; $numSvcDel.Minimum = 0; $numSvcDel.Maximum = 300; $numSvcDel.Value = [int]$svcInit.bootDelaySec
+$numSvcDel = New-Object Windows.Forms.NumericUpDown; $numSvcDel.Location = New-Object Drawing.Point(656, 89); $numSvcDel.Width = 60; $numSvcDel.Minimum = 0; $numSvcDel.Maximum = 300; $numSvcDel.Value = (Clamp-Int $svcInit.bootDelaySec 0 300 15)
 $lSvcSec   = New-Object Windows.Forms.Label; $lSvcSec.Location = New-Object Drawing.Point(16, 122); $lSvcSec.Size = New-Object Drawing.Size(724, 24); $lSvcSec.Font = $F_Small; $lSvcSec.ForeColor = $C_Accent
 $lSvcSec.Text = '🔐 Пароль вводится в окне Windows при установке службы и хранится только в Windows SCM (LSA Secrets) — никогда в JSON или логах.'
 foreach ($c in @($rbSvcUser, $rbSvcSys, $lSvcUsr, $tbSvcUsr, $lSvcSt, $cbSvcSt, $lSvcDel, $numSvcDel, $lSvcSec)) { $cSvcAcct.Controls.Add($c) }
@@ -1224,7 +1253,7 @@ $svcDkMap = @('docker-desktop', 'wsl-docker', 'off')
 [void]$cbSvcDkM.Items.Add('Не запускать Docker из службы')
 $cbSvcDkM.SelectedIndex = [Math]::Max(0, [Array]::IndexOf($svcDkMap, [string]$svcInit.dockerMode))
 $lSvcTo   = New-Object Windows.Forms.Label; $lSvcTo.Text = 'Таймаут (с):'; $lSvcTo.Location = New-Object Drawing.Point(560, 42); $lSvcTo.Size = New-Object Drawing.Size(82, 22)
-$numSvcTo = New-Object Windows.Forms.NumericUpDown; $numSvcTo.Location = New-Object Drawing.Point(646, 39); $numSvcTo.Width = 70; $numSvcTo.Minimum = 30; $numSvcTo.Maximum = 600; $numSvcTo.Value = [int]$svcInit.dockerStartTimeoutSec
+$numSvcTo = New-Object Windows.Forms.NumericUpDown; $numSvcTo.Location = New-Object Drawing.Point(646, 39); $numSvcTo.Width = 70; $numSvcTo.Minimum = 30; $numSvcTo.Maximum = 600; $numSvcTo.Value = (Clamp-Int $svcInit.dockerStartTimeoutSec 30 600 240)
 
 $lSvcWsl  = New-Object Windows.Forms.Label; $lSvcWsl.Text = 'Дистр. WSL2:'; $lSvcWsl.Location = New-Object Drawing.Point(16, 72); $lSvcWsl.Size = New-Object Drawing.Size(118, 22)
 $cbSvcWsl = New-Object Windows.Forms.ComboBox; $cbSvcWsl.DropDownStyle = 'DropDown'; $cbSvcWsl.Location = New-Object Drawing.Point(138, 69); $cbSvcWsl.Size = New-Object Drawing.Size(200, 24); $cbSvcWsl.Text = [string]$svcInit.wslDistro
@@ -1436,7 +1465,7 @@ $cStTest = New-Card 'Проверка места, целостности и по
 $pfInit = Get-PreflightConfig $b
 $chkPfSpace  = New-Object Windows.Forms.CheckBox; $chkPfSpace.Text = 'Проверять свободное место до остановки ВМ/Docker'; $chkPfSpace.Location = New-Object Drawing.Point(16, 38); $chkPfSpace.AutoSize = $true; $chkPfSpace.Checked = [bool]$pfInit.checkFreeSpace
 $lPfMin      = New-Object Windows.Forms.Label; $lPfMin.Text = 'Мин. запас (ГБ, рек. 5):'; $lPfMin.Location = New-Object Drawing.Point(395, 40); $lPfMin.AutoSize = $true
-$numPfMin    = New-Object Windows.Forms.NumericUpDown; $numPfMin.Location = New-Object Drawing.Point(565, 37); $numPfMin.Width = 58; $numPfMin.Minimum = 1; $numPfMin.Maximum = 500; $numPfMin.Value = [int]$pfInit.minFreeGB
+$numPfMin    = New-Object Windows.Forms.NumericUpDown; $numPfMin.Location = New-Object Drawing.Point(565, 37); $numPfMin.Width = 58; $numPfMin.Minimum = 1; $numPfMin.Maximum = 500; $numPfMin.Value = (Clamp-Int $pfInit.minFreeGB 1 500 5)
 $chkPfMan    = New-Object Windows.Forms.CheckBox; $chkPfMan.Text = 'Записывать SHA256-манифест (.backup-manifest.json)'; $chkPfMan.Location = New-Object Drawing.Point(16, 66); $chkPfMan.AutoSize = $true; $chkPfMan.Checked = [bool]$pfInit.writeManifest
 $chkPfVer    = New-Object Windows.Forms.CheckBox; $chkPfVer.Text = 'Автопроверка целостности (Verify) сразу после бэкапа'; $chkPfVer.Location = New-Object Drawing.Point(395, 66); $chkPfVer.AutoSize = $true; $chkPfVer.Checked = [bool]$pfInit.verifyAfterBackup
 $btTestStore = New-FlatButton 'Проверить подключение и место' 'primary' 235 30 $null
@@ -1605,9 +1634,9 @@ $upsModeMap = @('auto', 'usb-builtin', 'external')
 $cbUpsMode.SelectedIndex = [Math]::Max(0, [Array]::IndexOf($upsModeMap, [string]$upsInit.monitorMode))
 
 $lUpsBat   = New-Object Windows.Forms.Label; $lUpsBat.Text = 'Заряд <= (%, рек. 30%):'; $lUpsBat.Location = New-Object Drawing.Point(16, 104); $lUpsBat.Size = New-Object Drawing.Size(210, 22)
-$numUpsBat = New-Object Windows.Forms.NumericUpDown; $numUpsBat.Location = New-Object Drawing.Point(230, 101); $numUpsBat.Width = 65; $numUpsBat.Minimum = 5; $numUpsBat.Maximum = 95; $numUpsBat.Value = [int]$upsInit.minBatteryPercent
+$numUpsBat = New-Object Windows.Forms.NumericUpDown; $numUpsBat.Location = New-Object Drawing.Point(230, 101); $numUpsBat.Width = 65; $numUpsBat.Minimum = 5; $numUpsBat.Maximum = 95; $numUpsBat.Value = (Clamp-Int $upsInit.minBatteryPercent 5 95 30)
 $lUpsMin   = New-Object Windows.Forms.Label; $lUpsMin.Text = 'Или на батарее (мин, рек. 5):'; $lUpsMin.Location = New-Object Drawing.Point(325, 104); $lUpsMin.Size = New-Object Drawing.Size(255, 22)
-$numUpsMin = New-Object Windows.Forms.NumericUpDown; $numUpsMin.Location = New-Object Drawing.Point(586, 101); $numUpsMin.Width = 65; $numUpsMin.Minimum = 0; $numUpsMin.Maximum = 240; $numUpsMin.Value = [int]$upsInit.maxOnBatteryMinutes
+$numUpsMin = New-Object Windows.Forms.NumericUpDown; $numUpsMin.Location = New-Object Drawing.Point(586, 101); $numUpsMin.Width = 65; $numUpsMin.Minimum = 0; $numUpsMin.Maximum = 240; $numUpsMin.Value = (Clamp-Int $upsInit.maxOnBatteryMinutes 0 240 5)
 
 $chkUpsNotif = New-Object Windows.Forms.CheckBox; $chkUpsNotif.Text = 'Уведомлять в Telegram при пропадании и восстановлении 220В'; $chkUpsNotif.Location = New-Object Drawing.Point(16, 134); $chkUpsNotif.AutoSize = $true; $chkUpsNotif.Checked = [bool]$upsInit.notifyOnPowerLoss
 $chkUpsVMs   = New-Object Windows.Forms.CheckBox; $chkUpsVMs.Text = 'Штатно выключать ВМ VMware'; $chkUpsVMs.Location = New-Object Drawing.Point(16, 160); $chkUpsVMs.AutoSize = $true; $chkUpsVMs.Checked = [bool]$upsInit.stopVMs
@@ -1615,9 +1644,9 @@ $chkUpsDock  = New-Object Windows.Forms.CheckBox; $chkUpsDock.Text = 'Остан
 $chkUpsWin   = New-Object Windows.Forms.CheckBox; $chkUpsWin.Text = 'Выключать Windows после остановки сервисов (для встроенного USB-мониторинга)'; $chkUpsWin.Location = New-Object Drawing.Point(16, 186); $chkUpsWin.AutoSize = $true; $chkUpsWin.Checked = [bool]$upsInit.shutdownWindows
 
 $lUpsHold   = New-Object Windows.Forms.Label; $lUpsHold.Text = 'Пауза сторожа (мин, рек. 30):'; $lUpsHold.Location = New-Object Drawing.Point(16, 216); $lUpsHold.Size = New-Object Drawing.Size(195, 22)
-$numUpsHold = New-Object Windows.Forms.NumericUpDown; $numUpsHold.Location = New-Object Drawing.Point(216, 213); $numUpsHold.Width = 65; $numUpsHold.Minimum = 5; $numUpsHold.Maximum = 180; $numUpsHold.Value = [int]$upsInit.holdWatchdogMinutes
+$numUpsHold = New-Object Windows.Forms.NumericUpDown; $numUpsHold.Location = New-Object Drawing.Point(216, 213); $numUpsHold.Width = 65; $numUpsHold.Minimum = 5; $numUpsHold.Maximum = 180; $numUpsHold.Value = (Clamp-Int $upsInit.holdWatchdogMinutes 5 180 30)
 $lUpsWait   = New-Object Windows.Forms.Label; $lUpsWait.Text = 'Макс. ожидание (сек, рек. 285):'; $lUpsWait.Location = New-Object Drawing.Point(325, 216); $lUpsWait.Size = New-Object Drawing.Size(255, 22)
-$numUpsWait = New-Object Windows.Forms.NumericUpDown; $numUpsWait.Location = New-Object Drawing.Point(586, 213); $numUpsWait.Width = 65; $numUpsWait.Minimum = 60; $numUpsWait.Maximum = 600; $numUpsWait.Value = [int]$upsInit.maxWaitSeconds
+$numUpsWait = New-Object Windows.Forms.NumericUpDown; $numUpsWait.Location = New-Object Drawing.Point(586, 213); $numUpsWait.Width = 65; $numUpsWait.Minimum = 60; $numUpsWait.Maximum = 600; $numUpsWait.Value = (Clamp-Int $upsInit.maxWaitSeconds 60 600 285)
 
 $lUpsRecInfo = New-Object Windows.Forms.Label; $lUpsRecInfo.Location = New-Object Drawing.Point(16, 246); $lUpsRecInfo.Size = New-Object Drawing.Size(724, 28); $lUpsRecInfo.Font = $F_Small; $lUpsRecInfo.ForeColor = $C_Accent
 $lUpsRecInfo.Text = '💡 Рекомендуемые параметры: Авто · порог 30% · лимит 5 мин · уведомления 220В Вкл · останавливать ВМ + Docker + Windows · пауза сторожа 30 мин · ожидание 285 с.'
@@ -2242,10 +2271,24 @@ $bgSyncTimer.Add_Tick({
     }
 })
 
+$smokeTimer = $null
 $form.Add_Shown({
     Close-SplashWindow
     Scroll-LogEnd
     $form.Activate()
+    if ($SmokeTest) {
+        $script:smokeTimer = New-Object Windows.Forms.Timer; $script:smokeTimer.Interval = 600
+        $script:smokeTimer.Add_Tick({
+            $script:smokeTimer.Stop()
+            foreach ($pg in @('vms', 'docker', 'storage', 'sched', 'service', 'telegram', 'security', 'update', 'now')) {
+                Select-Page $pg
+            }
+            $form.DialogResult = [Windows.Forms.DialogResult]::OK
+            $form.Close()
+        })
+        $script:smokeTimer.Start()
+        return
+    }
     if (-not $WatchdogTab) {
         $lFooterInfo.Text = '⏳ Фоновая проверка ВМ, томов Docker и расчёт размера бэкапа...'
         $lFooterInfo.ForeColor = $C_Accent
@@ -2305,7 +2348,8 @@ $form.Add_FormClosed({
     $timer.Stop(); $timer.Dispose()
     $watchTimer.Stop(); $watchTimer.Dispose()
     if ($bgSyncTimer) { $bgSyncTimer.Stop(); $bgSyncTimer.Dispose() }
-    if ($script:bgSyncPs) { try { $script:bgSyncPs.Stop(); $script:bgSyncPs.Dispose() } catch {} }
+    if ($script:smokeTimer) { $script:smokeTimer.Stop(); $script:smokeTimer.Dispose() }
+    if ($script:bgSyncPs) { try { $script:bgSyncPs.Dispose() } catch {} }
     if ($updTimer) { $updTimer.Stop(); $updTimer.Dispose() }
     if ($restTimer) { $restTimer.Stop(); $restTimer.Dispose() }
     if ($script:updProc) { try { $script:updProc.Dispose() } catch {} }
@@ -2315,4 +2359,10 @@ $form.Add_FormClosed({
     foreach ($f in $script:managedFonts) { try { $f.Dispose() } catch {} }
 })
 
+# Закрываем локальную PowerShell-заставку прямо перед ShowDialog(), чтобы избежать конфликта модального фокуса;
+# заставка BackupManager.exe закрывается по событию $SplashEvent в Add_Shown.
+if ($script:psSplash) {
+    try { $script:psSplash.Close(); $script:psSplash.Dispose() } catch {}
+    $script:psSplash = $null
+}
 try { [void]$form.ShowDialog() } finally { Close-SplashWindow }

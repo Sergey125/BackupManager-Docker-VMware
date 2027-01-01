@@ -13,8 +13,10 @@ function Save-WatchdogConfig($cfg, [string]$dir) {
     $tmp = "$path.$([guid]::NewGuid()).tmp"
     try {
         [IO.File]::WriteAllText($tmp, ($cfg | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $path) { [IO.File]::Replace($tmp, $path, "$path.previous") }
-        else { [IO.File]::Move($tmp, $path) }
+        if (Test-Path -LiteralPath $path) {
+            try { [IO.File]::Replace($tmp, $path, "$path.previous") }
+            catch { [IO.File]::Copy($tmp, $path, $true) }
+        } else { [IO.File]::Move($tmp, $path) }
     } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force } }
 }
 function Get-WatchdogHold([string]$dir) {

@@ -239,8 +239,10 @@ function Save-UpdateConfig($cfg, [string]$dir) {
     }
     try {
         [IO.File]::WriteAllText($tmp, ($clean | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $path) { [IO.File]::Replace($tmp, $path, "$path.previous") }
-        else { [IO.File]::Move($tmp, $path) }
+        if (Test-Path -LiteralPath $path) {
+            try { [IO.File]::Replace($tmp, $path, "$path.previous") }
+            catch { [IO.File]::Copy($tmp, $path, $true) }
+        } else { [IO.File]::Move($tmp, $path) }
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     }
@@ -258,8 +260,10 @@ function Save-UpdateState([hashtable]$state, [string]$dir) {
     $tmp = "$p.$([guid]::NewGuid()).tmp"
     try {
         [IO.File]::WriteAllText($tmp, ([pscustomobject]$state | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
-        if (Test-Path -LiteralPath $p) { [IO.File]::Replace($tmp, $p, "$p.previous") }
-        else { [IO.File]::Move($tmp, $p) }
+        if (Test-Path -LiteralPath $p) {
+            try { [IO.File]::Replace($tmp, $p, "$p.previous") }
+            catch { [IO.File]::Copy($tmp, $p, $true) }
+        } else { [IO.File]::Move($tmp, $p) }
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     }
@@ -515,6 +519,14 @@ function Copy-ProgramFiles([string]$srcScriptsDir, [string]$dstScriptsDir) {
         foreach ($rf in @('VERSION', 'CHANGELOG.md', 'README.md', 'LICENSE', '.gitignore', '.gitattributes')) {
             $sp = Join-Path $srcRoot $rf
             if (Test-Path -LiteralPath $sp) { [IO.File]::Copy($sp, (Join-Path $dstRoot $rf), $true) }
+        }
+        $srcLauncher = Join-Path $srcRoot 'Launcher'
+        if (Test-Path -LiteralPath $srcLauncher) {
+            $dstLauncher = Join-Path $dstRoot 'Launcher'
+            New-Item -ItemType Directory -Force $dstLauncher | Out-Null
+            foreach ($lf in @(Get-ChildItem -LiteralPath $srcLauncher -Filter '*.cs' -File -ErrorAction SilentlyContinue)) {
+                [IO.File]::Copy($lf.FullName, (Join-Path $dstLauncher $lf.Name), $true)
+            }
         }
         $srcTests = Join-Path $srcRoot 'tests'
         if (Test-Path -LiteralPath $srcTests) {
